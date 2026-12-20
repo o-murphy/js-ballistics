@@ -199,6 +199,10 @@ class Atmo {
     }
 
     static calculateAirDensity(t: number, p_hpa: number, humidity: number): number {
+        // Vacuum: no air, and the water-vapor mole fraction below divides by the pressure
+        if (p_hpa <= 0) {
+            return 0.0;
+        }
         const R = 8.314472; // J/(mol·K), universal gas constant
         const M_a = 28.96546e-3; // kg/mol, molar mass of dry air
         const M_v = 18.01528e-3; // kg/mol, molar mass of water vapor
@@ -292,7 +296,10 @@ class Wind {
     readonly velocity: Velocity;
     readonly directionFrom: Angular;
     readonly untilDistance: Distance;
-    public static MAX_DISTANCE_FEET: number = cMaxWindDistanceFeet;
+    /** The default maximum wind distance, ft (the class constant: a Wind never changes it) */
+    public static readonly MAX_DISTANCE_FEET: number = cMaxWindDistanceFeet;
+    /** The maximum wind distance of this wind, ft (`max_distance_feet` of the constructor): its default `untilDistance` */
+    readonly MAX_DISTANCE_FEET: number;
 
     /**
      * Stores wind data at the desired distance.
@@ -315,11 +322,11 @@ class Wind {
         maxDistanceFeet?: number;
     } = {}) {
         // Coerce input values to appropriate units
-        Wind.MAX_DISTANCE_FEET = maxDistanceFeet ?? cMaxWindDistanceFeet;
+        this.MAX_DISTANCE_FEET = maxDistanceFeet || cMaxWindDistanceFeet;
         this.velocity = unitTypeCoerce(velocity ?? 0, Velocity, preferredUnits.velocity);
         this.directionFrom = unitTypeCoerce(directionFrom ?? 0, Angular, preferredUnits.angular);
         this.untilDistance = unitTypeCoerce(
-            untilDistance ?? UNew.Foot(Wind.MAX_DISTANCE_FEET),
+            untilDistance ?? UNew.Foot(this.MAX_DISTANCE_FEET),
             Distance,
             preferredUnits.distance
         );
@@ -330,7 +337,7 @@ class Wind {
             velocity_fps: this.velocity.fps,
             direction_from_rad: this.directionFrom.rad,
             until_distance_ft: this.untilDistance.foot,
-            MAX_DISTANCE_FEET: Wind.MAX_DISTANCE_FEET,
+            MAX_DISTANCE_FEET: this.MAX_DISTANCE_FEET,
         };
     }
 }

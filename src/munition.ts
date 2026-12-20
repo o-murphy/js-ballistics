@@ -14,8 +14,8 @@ import { DragModel } from "./drag_model.js";
 import { _ShotPropsInput } from "./_wasm";
 
 class Weapon {
-    readonly sightHeight: Distance;
-    readonly twist: Distance;
+    public sightHeight: Distance;
+    public twist: Distance;
     public zeroElevation: Angular;
 
     /**

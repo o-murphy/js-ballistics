@@ -46,7 +46,7 @@ function shotAt(lookAngleDeg = 0.0): Shot {
             const error = await search().then(() => undefined, (e: unknown) => e);
             expect(error).toBeInstanceOf(SolverRuntimeError); // the base class of OutOfRangeError
             expect((error as Error).message).not.toContain("9000000000");
-            if (error instanceof OutOfRangeError) expect(error.maxRange!.In(Unit.Foot)).toBe(0.0);
+            expect(error instanceof OutOfRangeError ? error.maxRange!.In(Unit.Foot) : 0.0).toBe(0.0);
         }
     });
 

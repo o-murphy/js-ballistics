@@ -16,7 +16,7 @@ import { describe, expect, test } from "@jest/globals";
 import { WASM_AVAILABLE } from "./wasmAvailable";
 import { methods } from "./integrationMethods";
 import { expectApprox } from "./_approx";
-import { Ammo, Angular, DragModel, DragTables, IntegrationMethod, TrajFlag, UNew, Unit, Weapon, Wind, ZeroFindingError } from "../src";
+import { Ammo, DragModel, DragTables, IntegrationMethod, TrajFlag, UNew, Unit, Weapon, Wind, ZeroFindingError } from "../src";
 import { Calculator } from "../src/interface";
 import { Shot } from "../src/shot";
 

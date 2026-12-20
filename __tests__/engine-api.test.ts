@@ -1,8 +1,10 @@
 /**
  * The public engine API of `Calculator` that py_ballisticcalc's `EngineProtocol` has: `findApex`, `findMaxRange`, `zeroAngle`,
- * `zeroPoint`, `findZeroAngle` / `findZeroPoint` (Ridder, `lofted`), `integrateRawAt`. Ported from the Python spec
- * (tests/test_zeros.py, tests/test_issues.py, tests/test_computer.py, tests/test_incomplete_shots.py, tests/test_native_parity.py)
- * with the same inputs and expected numbers, on all six integration methods. Python's `raw_value` of a Distance is in inches.
+ * `zeroPoint`, `findZeroAngle` / `findZeroPoint` (Ridder, `lofted`), `integrateRawAt`. Ported from the Python spec of py_ballisticcalc
+ * master (tests/test_zeros.py, tests/test_issues.py, tests/test_computer.py, tests/test_incomplete_shots.py) with the same inputs and
+ * expected numbers, on all six integration methods; the tests with no Python counterpart (the lofted zero, the bracket of
+ * `findMaxRange`, the shape of the raw point, `zeroAngle` against `zeroPoint`) are the js's own. Python's `raw_value` of a Distance is in
+ * inches. The rest of the spec is in the other files of this directory (cant.test.ts, zero-*.test.ts, integrate-raw-at.test.ts, ...).
  */
 import { describe, expect, test } from "@jest/globals";
 import { WASM_AVAILABLE } from "./wasmAvailable";
@@ -296,7 +298,7 @@ const slowConfig = (method: number) =>
     // region integrateRawAt
 
     const rawShot = () => {
-        // SHOTS["g1_wind"] of tests/test_native_parity.py
+        // a 23 mm G1 shot with a 5 m/s cross wind (the js own: Python master has no test_native_parity.py any more)
         const dm = new DragModel({ bc: 0.759, dragTable: DragTables.G1, weight: UNew.Gram(108), diameter: UNew.Millimeter(23), length: UNew.Millimeter(108.2) });
         return new Shot({
             weapon: new Weapon({ sightHeight: UNew.Centimeter(9) }),
@@ -305,7 +307,7 @@ const slowConfig = (method: number) =>
         });
     };
 
-    test("integrateRawAt time 0.5 s: the raw point and the full record agree (test_integrate_raw_at_agrees)", async () => {
+    test("integrateRawAt time 0.5 s: the raw point and the full record agree", async () => {
         const calc = new Calculator({ method });
         const [raw, full] = await calc.integrateRawAt(rawShot(), "time", 0.5);
         expect(raw.time).toBeCloseTo(0.5, 9);
