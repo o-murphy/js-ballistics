@@ -3,7 +3,7 @@
  * of the arguments into the module's memory, the calls, and the results read back.
  */
 
-import { Arena, BclibcExports, decodeBase64, errorFromStatus, Layout, LAYOUT_FIELD_COUNT, Memory, parseLayout, Status } from "./abi";
+import { Arena, BclibcExports, decodeBase64, errorFromStatus, Layout, Memory, Status, verifyAbi } from "./abi";
 import type {
     _BaseTrajData,
     _Config,
@@ -38,37 +38,28 @@ class Bclibc {
         this.L = this.readLayout();
     }
 
+    /** Version rule and layout rule of the C ABI v3, before anything else is called (throws `AbiMismatchError`). */
     private readLayout(): Layout {
-        return this.memory.withArena((arena) => {
-            const ptr = arena.alloc(LAYOUT_FIELD_COUNT * 4);
-            const n = this.ex.BCLIBCFFI_get_layout(ptr, LAYOUT_FIELD_COUNT);
-            if (n !== LAYOUT_FIELD_COUNT) {
-                throw new Error(
-                    `bclibc: BCLIBCFFI_get_layout gave ${n} fields, expected ${LAYOUT_FIELD_COUNT} ` +
-                        "(the module and src/wasm/abi.ts are out of sync)"
-                );
-            }
-            const view = arena.view();
-            const values: number[] = [];
-            for (let i = 0; i < n; i++) values.push(view.getInt32(ptr + i * 4, true));
-            return parseLayout(values);
-        });
+        return verifyAbi(this.ex);
     }
 
     // --- writing -----------------------------------------------------------------------------------------------
 
     private writeConfig(view: DataView, at: number, config: _Config): void {
         const c = this.L.config;
-        view.setFloat64(at + c.stepMultiplier, config.stepMultiplier, true);
-        view.setFloat64(at + c.zeroFindingAccuracy, config.zeroFindingAccuracy, true);
-        view.setFloat64(at + c.minimumVelocity, config.minimumVelocity, true);
-        view.setFloat64(at + c.maximumDrop, config.maximumDrop, true);
-        view.setInt32(at + c.maxIterations, config.maxIterations, true);
-        view.setFloat64(at + c.gravityConstant, config.gravityConstant, true);
-        view.setFloat64(at + c.minimumAltitude, config.minimumAltitude, true);
+        view.setFloat64(at + c.cStepMultiplier, config.stepMultiplier, true);
+        view.setFloat64(at + c.cZeroFindingAccuracy, config.zeroFindingAccuracy, true);
+        view.setFloat64(at + c.cMinimumVelocity, config.minimumVelocity, true);
+        view.setFloat64(at + c.cMaximumDrop, config.maximumDrop, true);
+        view.setInt32(at + c.cMaxIterations, config.maxIterations, true);
+        view.setFloat64(at + c.cGravityConstant, config.gravityConstant, true);
+        view.setFloat64(at + c.cMinimumAltitude, config.minimumAltitude, true);
     }
 
-    /** A `BCLIBCFFI_Shot` (the shot in natural units: all the conversions are done in C++). */
+    /**
+     * A `BCLIBCFFI_Shot` (the shot in natural units). In ABI v3 the shot carries no config and no method (engine state:
+     * `BCLIBCFFI_engine_set_config` / `engine_set_method`), and has `calc_step` (NaN: the method default).
+     */
     private writeShot(arena: Arena, props: _ShotPropsInput): number {
         const L = this.L;
         const table = Array.isArray(props.drag_table) ? props.drag_table : [];
@@ -117,8 +108,7 @@ class Bclibc {
         v.setInt32(ptr + s.drag_table_size, table.length, true);
         v.setUint32(ptr + s.winds, windsPtr, true);
         v.setInt32(ptr + s.wind_count, winds.length, true);
-        this.writeConfig(v, ptr + s.config, props.config);
-        v.setInt32(ptr + s.method, props.method, true);
+        v.setFloat64(ptr + s.calc_step, Number.NaN, true); // <= 0 or NaN: the method default times cStepMultiplier
         return ptr;
     }
 
@@ -215,235 +205,32 @@ class Bclibc {
         if (status !== Status.OK) throw errorFromStatus(arena.view(), errPtr, this.L);
     }
 
-    private findApex = (shot: _ShotPropsInput): _TrajectoryData =>
-        this.memory.withArena((arena) => {
-            const props = this.writeShot(arena, shot);
-            const out = arena.alloc(this.L.traj.size);
-            const err = arena.alloc(this.L.error.size);
-            this.check(arena, err, this.ex.BCLIBCFFI_find_apex_shot(props, out, err));
-            return this.readTraj(arena.view(), out);
-        });
-
-    private findMaxRange = (shot: _ShotPropsInput, lowAngleDeg: number, highAngleDeg: number): _MaxRangeResult =>
-        this.memory.withArena((arena) => {
-            const props = this.writeShot(arena, shot);
-            const out = arena.alloc(this.L.maxRange.size);
-            const err = arena.alloc(this.L.error.size);
-            this.check(arena, err, this.ex.BCLIBCFFI_find_max_range_shot(props, lowAngleDeg, highAngleDeg, out, err));
-            const v = arena.view();
-            return {
-                max_range_ft: v.getFloat64(out + this.L.maxRange.max_range_ft, true),
-                angle_at_max_rad: v.getFloat64(out + this.L.maxRange.angle_at_max_rad, true),
-            };
-        });
-
-    private findZeroAngle = (shot: _ShotPropsInput, distanceFt: number): number =>
-        this.memory.withArena((arena) => {
-            const props = this.writeShot(arena, shot);
-            const out = arena.alloc(8);
-            const err = arena.alloc(this.L.error.size);
-            this.check(arena, err, this.ex.BCLIBCFFI_find_zero_angle_shot(props, distanceFt, out, err));
-            return arena.view().getFloat64(out, true);
-        });
-
-    private findZeroPoint = (shot: _ShotPropsInput, distanceFt: number): _ZeroPointResult =>
-        this.memory.withArena((arena) => {
-            const props = this.writeShot(arena, shot);
-            const out = arena.alloc(this.L.zeroPoint.size);
-            const err = arena.alloc(this.L.error.size);
-            this.check(arena, err, this.ex.BCLIBCFFI_find_zero_point_shot(props, distanceFt, out, err));
-            const v = arena.view();
-            return {
-                angle_rad: v.getFloat64(out + this.L.zeroPoint.angle_rad, true),
-                point: this.readTraj(v, out + this.L.zeroPoint.point),
-                has_point: true, // the C ABI always evaluates the point (or fails)
-            };
-        });
-
-    private integrate = (shot: _ShotPropsInput, request: _TrajectoryRequest): _HitOutput =>
-        request.dense_output ? this.integrateDense(shot, request) : this.integratePlain(shot, request);
-
-    /**
-     * The trajectory and the accepted steps of the integrator: the fixed-step methods through
-     * BCLIBCFFI_integrate_dense_shot, the adaptive ones through BCLIBCFFI_integrate_adaptive_shot with the tolerances of
-     * the request (default 1e-6).
-     */
-    private integrateDense = (shot: _ShotPropsInput, request: _TrajectoryRequest): _HitOutput =>
-        this.memory.withArena((arena) => {
-            const L = this.L;
-            const props = this.writeShot(arena, shot);
-            const req = arena.alloc(L.request.size);
-            const recordsPtr = arena.alloc(4);
-            const countPtr = arena.alloc(4);
-            const densePtr = arena.alloc(4);
-            const denseCountPtr = arena.alloc(4);
-            const reasonPtr = arena.alloc(4);
-            const statsPtr = arena.alloc(L.stepStats.size);
-            const err = arena.alloc(L.error.size);
-            this.writeRequest(arena.view(), req, request);
-
-            const adaptive = shot.method === 3 || shot.method === 4 || shot.method === 5; // CASH_KARP, DOPRI, TSITOURAS
-            const status = adaptive
-                ? this.ex.BCLIBCFFI_integrate_adaptive_shot(
-                      props,
-                      shot.method,
-                      request.relative_tolerance ?? 1e-6,
-                      request.absolute_tolerance ?? 1e-6,
-                      req,
-                      1, // want_dense
-                      recordsPtr,
-                      countPtr,
-                      densePtr,
-                      denseCountPtr,
-                      reasonPtr,
-                      statsPtr,
-                      err
-                  )
-                : this.ex.BCLIBCFFI_integrate_dense_shot(
-                      props,
-                      req,
-                      1, // want_dense
-                      recordsPtr,
-                      countPtr,
-                      densePtr,
-                      denseCountPtr,
-                      reasonPtr,
-                      err
-                  );
-            this.check(arena, err, status);
-
-            const v = arena.view();
-            const records = v.getUint32(recordsPtr, true);
-            const count = v.getInt32(countPtr, true);
-            const dense = v.getUint32(densePtr, true);
-            const denseCount = v.getInt32(denseCountPtr, true);
-            try {
-                const trajectory: _TrajectoryData[] = [];
-                for (let i = 0; i < count; i++) trajectory.push(this.readTraj(v, records + i * L.traj.size));
-                const steps: _BaseTrajData[] = [];
-                for (let i = 0; i < denseCount; i++) steps.push(this.readBaseTraj(v, dense + i * L.baseTraj.size));
-                return {
-                    trajectory,
-                    dense_trajectory: steps,
-                    reason: v.getInt32(reasonPtr, true) as _HitOutput["reason"],
-                    ...(adaptive
-                        ? {
-                              step_stats: {
-                                  accepted: v.getInt32(statsPtr + L.stepStats.accepted, true),
-                                  rejected: v.getInt32(statsPtr + L.stepStats.rejected, true),
-                              },
-                          }
-                        : {}),
-                };
-            } finally {
-                if (records) this.ex.BCLIBCFFI_free_trajectory(records);
-                if (dense) this.ex.BCLIBCFFI_free_base_trajectory(dense);
-            }
-        });
-
-    private writeRequest(w: DataView, req: number, request: _TrajectoryRequest): void {
-        const r = this.L.request;
-        w.setFloat64(req + r.range_limit_ft, request.range_limit_ft, true);
-        w.setFloat64(req + r.range_step_ft, request.range_step_ft, true);
-        w.setFloat64(req + r.time_step, request.time_step, true);
-        w.setInt32(req + r.filter_flags, request.filter_flags, true);
+    // The stateless `BCLIBCFFI_*_shot` / `integrate_dense_shot` / `dense_get_at*` / `free_*trajectory` calls of the
+    // previous ABI do not exist in v3: the engine (`engine_create`, `engine_set_shot`, `engine_integrate`, ...) and
+    // the trajectory sequence (`traj_seq_*`) replace them. Until the engine layer is ported they fail loudly.
+    private static removed(name: string): never {
+        throw new Error(
+            `bclibc: ${name} is not available yet: the C ABI v3 has no stateless shot calls, ` +
+                "the engine / trajectory sequence layer is not ported"
+        );
     }
 
-    private denseGetAt = (steps: _BaseTrajData[], key: number, value: number, startFromTime: number): _BaseTrajData =>
-        this.memory.withArena((arena) => {
-            const stepsPtr = this.writeSteps(arena, steps);
-            const out = arena.alloc(this.L.baseTraj.size);
-            const err = arena.alloc(this.L.error.size);
-            this.check(
-                arena,
-                err,
-                this.ex.BCLIBCFFI_dense_get_at(stepsPtr, steps.length, key, value, startFromTime, out, err)
-            );
-            return this.readBaseTraj(arena.view(), out);
-        });
-
-    private denseGetAtSlantHeight = (steps: _BaseTrajData[], lookAngleRad: number, value: number): _BaseTrajData =>
-        this.memory.withArena((arena) => {
-            const stepsPtr = this.writeSteps(arena, steps);
-            const out = arena.alloc(this.L.baseTraj.size);
-            const err = arena.alloc(this.L.error.size);
-            this.check(
-                arena,
-                err,
-                this.ex.BCLIBCFFI_dense_get_at_slant_height(stepsPtr, steps.length, lookAngleRad, value, out, err)
-            );
-            return this.readBaseTraj(arena.view(), out);
-        });
-
-    private trajectoryDataFromStep = (shot: _ShotPropsInput, step: _BaseTrajData, flag: number): _TrajectoryData =>
-        this.memory.withArena((arena) => {
-            const props = this.writeShot(arena, shot);
-            const stepPtr = arena.alloc(this.L.baseTraj.size);
-            const out = arena.alloc(this.L.traj.size);
-            const err = arena.alloc(this.L.error.size);
-            this.writeBaseTraj(arena.view(), stepPtr, step);
-            this.check(
-                arena,
-                err,
-                this.ex.BCLIBCFFI_trajectory_data_from_step_shot(props, stepPtr, flag, out, err)
-            );
-            return this.readTraj(arena.view(), out);
-        });
-
-    private integratePlain = (shot: _ShotPropsInput, request: _TrajectoryRequest): _HitOutput =>
-        this.memory.withArena((arena) => {
-            const L = this.L;
-            const props = this.writeShot(arena, shot);
-            const req = arena.alloc(L.request.size);
-            const recordsPtr = arena.alloc(4);
-            const countPtr = arena.alloc(4);
-            const reasonPtr = arena.alloc(4);
-            const err = arena.alloc(L.error.size);
-            const w = arena.view();
-            w.setFloat64(req + L.request.range_limit_ft, request.range_limit_ft, true);
-            w.setFloat64(req + L.request.range_step_ft, request.range_step_ft, true);
-            w.setFloat64(req + L.request.time_step, request.time_step, true);
-            w.setInt32(req + L.request.filter_flags, request.filter_flags, true);
-
-            this.check(
-                arena,
-                err,
-                this.ex.BCLIBCFFI_integrate_shot(props, req, recordsPtr, countPtr, reasonPtr, err)
-            );
-
-            const v = arena.view();
-            const records = v.getUint32(recordsPtr, true);
-            const count = v.getInt32(countPtr, true);
-            try {
-                const trajectory: _TrajectoryData[] = [];
-                for (let i = 0; i < count; i++) trajectory.push(this.readTraj(v, records + i * L.traj.size));
-                return {
-                    trajectory,
-                    dense_trajectory: [], // with `dense_output` the request goes through integrateDense
-                    reason: v.getInt32(reasonPtr, true) as _HitOutput["reason"],
-                };
-            } finally {
-                if (records) this.ex.BCLIBCFFI_free_trajectory(records);
-            }
-        });
-
-    private integrateRawAt = (
-        shot: _ShotPropsInput,
-        key: _BaseTrajDataInterpKeyValue,
-        targetValue: number
-    ): _Interception =>
-        this.memory.withArena((arena) => {
-            const L = this.L;
-            const props = this.writeShot(arena, shot);
-            const out = arena.alloc(L.interception.size);
-            const err = arena.alloc(L.error.size);
-            this.check(arena, err, this.ex.BCLIBCFFI_integrate_at_shot(props, key, targetValue, out, err));
-            const v = arena.view();
-            return {
-                raw_data: this.readBaseTraj(v, out + L.interception.raw_data),
-                full_data: this.readTraj(v, out + L.interception.full_data),
-            };
-        });
+    private findApex = (_shot: _ShotPropsInput): _TrajectoryData => Bclibc.removed("findApex");
+    private findMaxRange = (_shot: _ShotPropsInput, _low: number, _high: number): _MaxRangeResult =>
+        Bclibc.removed("findMaxRange");
+    private findZeroAngle = (_shot: _ShotPropsInput, _distanceFt: number): number => Bclibc.removed("findZeroAngle");
+    private findZeroPoint = (_shot: _ShotPropsInput, _distanceFt: number): _ZeroPointResult =>
+        Bclibc.removed("findZeroPoint");
+    private integrate = (_shot: _ShotPropsInput, _request: _TrajectoryRequest): _HitOutput =>
+        Bclibc.removed("integrate");
+    private integrateRawAt = (_shot: _ShotPropsInput, _key: _BaseTrajDataInterpKeyValue, _value: number): _Interception =>
+        Bclibc.removed("integrateRawAt");
+    private denseGetAt = (_steps: _BaseTrajData[], _key: number, _value: number, _from: number): _BaseTrajData =>
+        Bclibc.removed("denseGetAt");
+    private denseGetAtSlantHeight = (_steps: _BaseTrajData[], _look: number, _value: number): _BaseTrajData =>
+        Bclibc.removed("denseGetAtSlantHeight");
+    private trajectoryDataFromStep = (_shot: _ShotPropsInput, _step: _BaseTrajData, _flag: number): _TrajectoryData =>
+        Bclibc.removed("trajectoryDataFromStep");
 
     private interpolateTrajectoryData = (
         key: number,
