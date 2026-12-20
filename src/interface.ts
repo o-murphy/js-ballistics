@@ -195,6 +195,7 @@ class Calculator {
         // Auto-initialize WASM if needed
         const engine = await WasmManager.init();
 
+        shot.checkCant(); // fail before solving
         const { angle_rad: totalElevationRad, point, has_point } = engine.findZeroPoint(
             shot.toWasmShotProps(this.method, this.config),
             _targetDistance.foot
@@ -204,10 +205,10 @@ class Calculator {
             throw new SolverRuntimeError("Zero-angle fast path did not evaluate a trajectory point");
         }
 
-        const targetZeroElevation = UNew.Radian(totalElevationRad - shot.lookAngle.rad);
-        const verticalHold = UNew.Radian(
-            targetZeroElevation.In(Unit.Radian) - shot.weapon.zeroElevation.In(Unit.Radian)
-        );
+        // The shot fires the pitch `zeroElevation + relativeAngle` in the canted sight plane: the hold is the `relativeAngle` whose
+        // pitch has the solved elevation (with no cant, the elevation relative to the weapon zero).
+        const pitch = shot.pitchForElevation(UNew.Radian(totalElevationRad));
+        const verticalHold = UNew.Radian(pitch.In(Unit.Radian) - shot.weapon.zeroElevation.In(Unit.Radian));
         const windage = UNew.Radian(point.windage_angle_rad);
         const data = TrajectoryData.fromWasmTrajectoryData(point);
 
@@ -256,7 +257,11 @@ class Calculator {
      * ```
      */
     async setWeaponZero(shot: Shot, zeroDistance: number | Distance): Promise<Angular> {
-        shot.weapon.zeroElevation = await this.barrelElevationForTarget(shot, zeroDistance);
+        shot.checkCant(); // fail before solving
+        const elevation = await this.barrelElevationForTarget(shot, zeroDistance);
+        // `Shot` fires the pitch `zeroElevation + relativeAngle` in the canted sight plane, so the stored zero is the pitch whose
+        // elevation is the solver's (the same as the elevation relative to the look angle when there is no cant).
+        shot.weapon.zeroElevation = shot.pitchForElevation(UNew.Radian(elevation.rad + shot.lookAngle.rad));
         return shot.weapon.zeroElevation;
     }
 
