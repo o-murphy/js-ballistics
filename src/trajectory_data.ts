@@ -68,6 +68,7 @@ const trajFlagName = (value: TrajFlag): string => {
         return trajFlagNames[value];
     }
 
+    // Bit order (the integer keys iterate ascending), as Python's TrajFlag.name
     let parts: string[] = [];
     for (const [bitStr, name] of Object.entries(trajFlagNames)) {
         const bit = Number(bitStr);
@@ -77,19 +78,9 @@ const trajFlagName = (value: TrajFlag): string => {
         }
     }
 
-    if (
-        (value & TrajFlag.ZERO_UP) === TrajFlag.ZERO_UP &&
-        (value & TrajFlag.ZERO_DOWN) === TrajFlag.ZERO_DOWN
-    ) {
-        parts = parts.filter(
-            (part) => part !== "ZERO_UP" && part !== "ZERO_DOWN"
-        );
-        if (!parts.includes("ZERO")) {
-            parts.push("ZERO");
-        }
+    if (parts.includes("ZERO_UP") && parts.includes("ZERO_DOWN")) {
+        parts = parts.filter((part) => part !== "ZERO_UP" && part !== "ZERO_DOWN");
     }
-
-    parts.sort();
 
     return parts.length > 0 ? parts.join("|") : "UNKNOWN";
 };
