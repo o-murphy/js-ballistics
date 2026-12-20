@@ -18,6 +18,7 @@ import type {
     _TrajFlag,
     _IntegrationMethod,
     _TerminationReason,
+    _BaseTrajDataInterpKey,
 } from "./wasm/types";
 
 // Export all raw types of the module
@@ -83,6 +84,21 @@ export const TrajFlag = {
 } as const;
 
 /**
+ * Keys of the raw trajectory step (`BaseTrajData`) that `Calculator.integrateRawAt` can integrate to, by the number the module
+ * takes. `Calculator.integrateRawAt` also takes them by the attribute names of py_ballisticcalc (`"time"`, `"position.x"`, ...).
+ */
+export const BaseTrajDataInterpKey = {
+    TIME: 0 as _BaseTrajDataInterpKey,
+    MACH: 1 as _BaseTrajDataInterpKey,
+    POS_X: 2 as _BaseTrajDataInterpKey,
+    POS_Y: 3 as _BaseTrajDataInterpKey,
+    POS_Z: 4 as _BaseTrajDataInterpKey,
+    VEL_X: 5 as _BaseTrajDataInterpKey,
+    VEL_Y: 6 as _BaseTrajDataInterpKey,
+    VEL_Z: 7 as _BaseTrajDataInterpKey,
+} as const;
+
+/**
  * Trajectory Termination Reasons
  */
 export const TerminationReason = {
@@ -98,6 +114,7 @@ export const TerminationReason = {
 export type IntegrationMethod = _IntegrationMethod;
 export type TrajFlag = _TrajFlag;
 export type TerminationReason = _TerminationReason;
+export type BaseTrajDataInterpKey = _BaseTrajDataInterpKey;
 
 export type Config = import("./wasm/types")._Config;
 export type HitOutput = import("./wasm/types")._HitOutput;
