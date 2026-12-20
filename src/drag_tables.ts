@@ -2990,7 +2990,7 @@ export const makeDataPoints = (dragTable: DragTableDataType): DragDataPoint[] =>
                 `Drag table "${dragTable}" not found. Available tables: ${Object.keys(DragTables).join(", ")}`
             );
         }
-        return DragTables[tableName];
+        return DragTables[tableName].map((point) => ({ Mach: point.Mach, CD: point.CD })); // a copy: callers (multi-BC) mutate CD
     }
 
     // If array provided, validate and return

@@ -140,11 +140,10 @@ describe("BCPoint validation", () => {
             diameter: 0.308,
         });
 
-        expect(dmMulti.dragTable[0].CD).toBeCloseTo(0.1259323091692403, 1e-8);
-        expect(dmMulti.dragTable[dmMulti.dragTable.length - 1].CD).toBeCloseTo(
-            0.1577125859466895,
-            1e-8
-        );
+        expect(Math.abs(dmMulti.dragTable[0].CD - 0.1259323091692403)).toBeLessThan(1e-8);
+        expect(
+            Math.abs(dmMulti.dragTable[dmMulti.dragTable.length - 1].CD - 0.1577125859466895)
+        ).toBeLessThan(1e-8);
     });
 
     test("valid", () => {
@@ -174,7 +173,8 @@ describe("BCPoint validation", () => {
             const idx = machs.indexOf(mach);
 
             // Subtest equivalent using individual expect statements
-            expect(cds[idx]).toBeCloseTo(cd, 1e-3); // Precision of 3 decimal places
+            expect(idx).toBeGreaterThanOrEqual(0);
+            expect(Math.abs(cds[idx] - cd)).toBeLessThan(1e-3);
         });
     });
 });
