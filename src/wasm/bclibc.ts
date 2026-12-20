@@ -59,6 +59,12 @@ class Bclibc {
     private findZeroPoint = (shot: _ShotPropsInput, distanceFt: number): _ZeroPointResult =>
         withEngine(this.rt, (engine) => engine.findZeroPoint(shot, distanceFt));
 
+    private findZeroAngleRidder = (shot: _ShotPropsInput, distanceFt: number, lofted: boolean): number =>
+        withEngine(this.rt, (engine) => engine.findZeroAngleRidder(shot, distanceFt, lofted));
+
+    private findZeroPointRidder = (shot: _ShotPropsInput, distanceFt: number, lofted: boolean): _ZeroPointResult =>
+        withEngine(this.rt, (engine) => engine.findZeroPointRidder(shot, distanceFt, lofted));
+
     private integrate = (shot: _ShotPropsInput, request: _TrajectoryRequest): _HitOutput =>
         withEngine(this.rt, (engine) => engine.integrate(shot, request));
 
@@ -179,6 +185,8 @@ class Bclibc {
             findMaxRange: this.findMaxRange,
             findZeroAngle: this.findZeroAngle,
             findZeroPoint: this.findZeroPoint,
+            findZeroAngleRidder: this.findZeroAngleRidder,
+            findZeroPointRidder: this.findZeroPointRidder,
             integrateRawAt: this.integrateRawAt,
             integrate: this.integrate,
             denseGetAt: this.denseGetAt,

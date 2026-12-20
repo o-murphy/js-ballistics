@@ -38,7 +38,7 @@ const TRAJ_FLAG_APEX = 16;
 const ADAPTIVE_METHODS = [3, 4, 5]; // CASH_KARP, DOPRI, TSITOURAS (BCLIBCFFI_IntegrationMethod)
 const DEFAULT_TOLERANCE = 1e-6;
 /** The base step of each method (`DEFAULT_TIME_STEP` of the Python engines): RK4, Euler (feet), Verlet, then the adaptive ones. */
-const DEFAULT_TIME_STEP: Record<number, number> = { 0: 0.0025, 1: 0.5, 2: 0.001, 3: 0.0025, 4: 0.0025, 5: 0.0025 };
+export const DEFAULT_TIME_STEP: Record<number, number> = { 0: 0.0025, 1: 0.5, 2: 0.001, 3: 0.0025, 4: 0.0025, 5: 0.0025 };
 
 /**
  * The check of `_calc_step` of py_ballisticcalc_ctypes, before anything is set: `set_shot` replaces a step that is NaN or not
@@ -59,6 +59,23 @@ function checkCalcStep(method: number, stepMultiplier: number): void {
         throw new InvalidArgumentError(
             `DEFAULT_TIME_STEP (times cStepMultiplier) must be positive, got ${pythonFloatRepr(step)}`
         );
+    }
+}
+
+/**
+ * The checks of the tolerance setters of the adaptive engines of py_ballisticcalc_ctypes (`ValueError`, an `InvalidArgumentError`
+ * here, with the same text): relative finite and positive, then absolute finite and non-negative. They are made before anything
+ * is set, so the message is the Python one (the library's own check, which names the method, is behind them).
+ */
+export function checkRelativeTolerance(value: number): void {
+    if (!Number.isFinite(value) || value <= 0) {
+        throw new InvalidArgumentError("relative_tolerance must be finite and positive");
+    }
+}
+
+export function checkAbsoluteTolerance(value: number): void {
+    if (!Number.isFinite(value) || value < 0) {
+        throw new InvalidArgumentError("absolute_tolerance must be finite and non-negative");
     }
 }
 
@@ -290,6 +307,10 @@ export class Engine {
         checkCalcStep(method, props.config.stepMultiplier);
         const rtol = override?.relative_tolerance ?? props.config.relativeTolerance ?? DEFAULT_TOLERANCE;
         const atol = override?.absolute_tolerance ?? props.config.absoluteTolerance ?? DEFAULT_TOLERANCE;
+        if (ADAPTIVE_METHODS.includes(method)) {
+            checkRelativeTolerance(rtol);
+            checkAbsoluteTolerance(atol);
+        }
         rt.memory.withArena((arena) => {
             const err = arena.alloc(rt.L.error.size);
             rt.check(arena, err, rt.ex.BCLIBCFFI_engine_set_method(h, method, err));
@@ -386,10 +407,10 @@ export class Engine {
                 dense_trajectory: dense ? dense.toArray() : [],
                 reason: reason as _HitOutput["reason"],
             };
-            if (adaptive) {
-                const { accepted, rejected } = this.stepStats();
-                out.step_stats = { accepted, rejected };
-            }
+            // the steps of this integration: the accepted ones of an adaptive method, the steps taken by a fixed-step one
+            const stats = this.stepStats();
+            out.integration_step_count = stats.integration_step_count;
+            if (adaptive) out.step_stats = { accepted: stats.accepted, rejected: stats.rejected };
             return out;
         }, () => dense?.destroy());
     }
@@ -516,6 +537,70 @@ export class Engine {
     }
 
     /**
+     * `engine_find_zero_angle` (Ridder's method, no Newton): `lofted` picks the higher arc (between the elevation of maximum
+     * range and 89.9 degrees), else the low one. The total elevation, in radians: `find_zero_angle` of the Python engines.
+     */
+    findZeroAngleRidder(props: _ShotPropsInput, distanceFt: number, lofted: boolean): number {
+        const rt = this.rt;
+        const h = this.handle;
+        this.upload(props);
+        return rt.memory.withArena((arena) => {
+            const out = arena.alloc(8);
+            const err = arena.alloc(rt.L.error.size);
+            rt.check(
+                arena,
+                err,
+                rt.ex.BCLIBCFFI_engine_find_zero_angle(
+                    h,
+                    distanceFt,
+                    lofted ? 1 : 0,
+                    APEX_IS_MAX_RANGE_RADIANS,
+                    ALLOWED_ZERO_ERROR_FEET,
+                    out,
+                    err
+                ),
+                true
+            );
+            return arena.view().getFloat64(out, true);
+        });
+    }
+
+    /** `engine_find_zero_point` (Ridder's method; `lofted` as in `findZeroAngleRidder`): `find_zero_point` of the Python engines. */
+    findZeroPointRidder(props: _ShotPropsInput, distanceFt: number, lofted: boolean): _ZeroPointResult {
+        const rt = this.rt;
+        const h = this.handle;
+        this.upload(props);
+        return rt.memory.withArena((arena) => {
+            const out = arena.alloc(rt.L.zeroPoint.size);
+            const err = arena.alloc(rt.L.error.size);
+            rt.check(
+                arena,
+                err,
+                rt.ex.BCLIBCFFI_engine_find_zero_point(
+                    h,
+                    distanceFt,
+                    lofted ? 1 : 0,
+                    APEX_IS_MAX_RANGE_RADIANS,
+                    ALLOWED_ZERO_ERROR_FEET,
+                    out,
+                    err
+                ),
+                true
+            );
+            return this.readZeroPoint(arena.view(), out);
+        });
+    }
+
+    private readZeroPoint(v: DataView, at: number): _ZeroPointResult {
+        const z = this.rt.L.zeroPoint;
+        return {
+            angle_rad: v.getFloat64(at + z.angle_rad, true),
+            point: this.rt.readTraj(v, at + z.point),
+            has_point: v.getInt32(at + z.has_point, true) !== 0,
+        };
+    }
+
+    /**
      * `engine_zero_point_with_fallback`: the total elevation and the terminal point of the zero-finding iteration.
      * `has_point` is false on a fast path (a close target, a vertical shot, ...): the angle is valid, `point` is zeros.
      */
@@ -539,13 +624,7 @@ export class Engine {
                 ),
                 true
             );
-            const v = arena.view();
-            const z = rt.L.zeroPoint;
-            return {
-                angle_rad: v.getFloat64(out + z.angle_rad, true),
-                point: rt.readTraj(v, out + z.point),
-                has_point: v.getInt32(out + z.has_point, true) !== 0,
-            };
+            return this.readZeroPoint(arena.view(), out);
         });
     }
 }
