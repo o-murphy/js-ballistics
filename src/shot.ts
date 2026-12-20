@@ -1,7 +1,48 @@
 import { _ShotPropsInput, Config, IntegrationMethod } from "./_wasm";
 import { Atmo, Wind } from "./conditions";
 import { Ammo, Weapon } from "./munition";
+import { InvalidArgumentError } from "./exceptions";
 import { Angular, preferredUnits, UNew, unitTypeCoerce } from "./unit";
+
+/**
+ * Elevation and azimuth (radians) of a barrel pitched by `pitch` in a sight plane that is canted about the line of sight
+ * (`_exact_direction` of py_ballisticcalc).
+ *
+ * In the frame of the line of sight (x forward, y up, z right) the barrel is `(cos r, sin r cos c, sin r sin c)`; the look angle `L`
+ * then rotates that frame about z. Without a cant these are exactly `L + r` and `0`.
+ */
+function exactDirection(look: number, cantCos: number, cantSin: number, pitch: number): [number, number] {
+    if (cantSin === 0.0) return [look + pitch, 0.0];
+    const cosR = Math.cos(pitch);
+    const sinR = Math.sin(pitch);
+    const x = Math.cos(look) * cosR - Math.sin(look) * sinR * cantCos;
+    const y = Math.sin(look) * cosR + Math.cos(look) * sinR * cantCos;
+    const z = sinR * cantSin;
+    return [Math.atan2(y, Math.hypot(x, z)), Math.atan2(z, x)];
+}
+
+/**
+ * The pitch `r` in the canted sight plane whose barrel elevation is `elevation`: the inverse of {@link exactDirection}
+ * (`_pitch_from_elevation`). `sin E = R sin(r + phi)`, `R = hypot(sin L, cos L cos c)`, `phi = atan2(sin L, cos L cos c)`, so only
+ * `|E| <= asin(R)` is reachable.
+ *
+ * @throws InvalidArgumentError when `elevation` is not reachable
+ */
+function pitchFromElevation(look: number, cantCos: number, cantSin: number, elevation: number): number {
+    if (cantSin === 0.0) return elevation - look;
+    const a = Math.sin(look);
+    const b = Math.cos(look) * cantCos;
+    const bigR = Math.hypot(a, b);
+    const ratio = bigR > 1e-12 ? Math.sin(elevation) / bigR : 2.0;
+    if (Math.abs(ratio) > 1.0 + 1e-12) {
+        const deg = (r: number) => (r * 180) / Math.PI;
+        throw new InvalidArgumentError(
+            `barrel elevation ${deg(elevation).toFixed(4)} deg is not reachable with this cant and look angle ` +
+                `(|elevation| <= ${deg(Math.asin(Math.min(1.0, bigR))).toFixed(4)} deg)`
+        );
+    }
+    return Math.asin(Math.max(-1.0, Math.min(1.0, ratio))) - Math.atan2(a, b);
+}
 
 /**
  * Represents the parameters required for calculating a shot's trajectory.
@@ -175,55 +216,72 @@ class Shot {
             .sort((a, b) => a.untilDistance.rawValue - b.untilDistance.rawValue);
     }
 
+    /** The exact (elevation, azimuth) of the barrel in radians, see {@link barrelElevation}. */
+    private barrelDirection(): [number, number] {
+        const cant = this.cantAngle.rad;
+        return exactDirection(
+            this.lookAngle.rad,
+            Math.cos(cant),
+            Math.sin(cant),
+            this.weapon.zeroElevation.rad + this.relativeAngle.rad
+        );
+    }
+
     /**
-     * Gets the horizontal angle of the barrel relative to the sight line.
+     * The pitch `r` (`weapon.zeroElevation + relativeAngle`) at which the barrel has the total elevation `elevation`
+     * (`_pitch_for_elevation`).
      *
-     * The azimuth angle is calculated based on the cant angle and the relative angle of the
-     * weapon. The result is converted to radians.
+     * @throws InvalidArgumentError if no pitch in the canted sight plane reaches that elevation
+     */
+    pitchForElevation(elevation: Angular): Angular {
+        const cant = this.cantAngle.rad;
+        return UNew.Radian(pitchFromElevation(this.lookAngle.rad, Math.cos(cant), Math.sin(cant), elevation.rad));
+    }
+
+    /**
+     * Throws for a cant of +/-90 degrees (`|cos| < 1e-9`), for which no zero can be stored (`_check_cant`).
      *
-     * Calculated as: `sin(cantAngle) * (weapon.zeroElevation + relativeAngle)`
+     * @throws InvalidArgumentError
+     */
+    checkCant(): void {
+        if (Math.abs(Math.cos(this.cantAngle.rad)) < 1e-9) {
+            throw new InvalidArgumentError(
+                "cos(cant_angle) is zero (cant of 90 degrees): the sight plane is horizontal, no zero can be set"
+            );
+        }
+    }
+
+    /**
+     * The horizontal angle of the barrel from the vertical plane of the line of sight (0 without a cant).
      *
-     * @returns Angular value representing horizontal barrel angle
+     * See {@link barrelElevation} for the exact model.
      */
     get barrelAzimuth(): Angular {
-        return UNew.Radian(
-            Math.sin(this.cantAngle.rad) * (this.weapon.zeroElevation.rad + this.relativeAngle.rad)
-        );
+        return UNew.Radian(this.barrelDirection()[1]);
     }
 
     /**
-     * Gets the barrel elevation in the vertical plane from the horizontal.
+     * The total barrel elevation (in the vertical plane) from horizontal.
      *
-     * The elevation is calculated by adding the look angle to the vertical component of
-     * the barrel's elevation based on the cant angle and relative angle. The result is
-     * converted to radians.
-     *
-     * Calculated as: `lookAngle + cos(cantAngle) * (weapon.zeroElevation + relativeAngle)`
-     *
-     * @returns Angular value representing vertical barrel elevation
+     * The barrel is pitched by `r = weapon.zeroElevation + relativeAngle` in the sight plane, which is rotated about the line of sight by
+     * the cant. In the frame of the line of sight (x forward, y up, z right) it points along `(cos r, sin r cos(cant), sin r sin(cant))`;
+     * with the look angle `L` the elevation is `atan2(y, hypot(x, z))` with `x = cos L cos r - sin L sin r cos(cant)`,
+     * `y = sin L cos r + cos L sin r cos(cant)` and `z = sin r sin(cant)`. Without a cant this is exactly `lookAngle + r`.
+     * With a cant not every elevation is reachable: `|elevation| <= asin(R)`, `R = hypot(sin L, cos L cos(cant))`.
      */
     get barrelElevation(): Angular {
-        return UNew.Radian(
-            this.lookAngle.rad +
-                Math.cos(this.cantAngle.rad) *
-                    (this.weapon.zeroElevation.rad + this.relativeAngle.rad)
-        );
+        return UNew.Radian(this.barrelDirection()[0]);
     }
 
     /**
-     * Sets barrel elevation by adjusting `relativeAngle`.
+     * Sets the barrel elevation by adjusting `relativeAngle` (the inverse of the getter). This does not change `weapon.zeroElevation`.
      *
-     * This does not change `weapon.zeroElevation`.
-     * Calculates required `relativeAngle` to achieve desired barrel elevation.
-     *
-     * @param value - Desired barrel elevation in vertical plane from horizontal
+     * @param value - The desired barrel elevation in the vertical plane from horizontal
+     * @throws InvalidArgumentError if the elevation is not reachable with this cant and look angle (`|value| > asin(R)`)
      */
     set barrelElevation(value: Angular | number) {
-        this.relativeAngle = UNew.Radian(
-            unitTypeCoerce(value, Angular, preferredUnits.angular).rad -
-                this.lookAngle.rad -
-                Math.cos(this.cantAngle.rad) * this.weapon.zeroElevation.rad
-        );
+        const elevation = unitTypeCoerce(value, Angular, preferredUnits.angular);
+        this.relativeAngle = UNew.Radian(this.pitchForElevation(elevation).rad - this.weapon.zeroElevation.rad);
     }
 
     /**
