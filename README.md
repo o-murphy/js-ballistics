@@ -91,18 +91,28 @@ git submodule update --init --recursive
 ### WASM toolchain
 
 The engine is bclibc's bare WebAssembly module (imports nothing; the core never throws, so it is built without C++
-exceptions). `make build-wasm` compiles it with zig (~84 KB):
+exceptions) and speaks bclibc's flat **C ABI v3** (`BCLIBCFFI_*`: an engine handle and a dense trajectory handle; the 45
+exported functions are checked by `scripts/check-wasm.mjs`). `make build-wasm` compiles it with zig (~120 KB):
 
 ```bash
 uv run --with ziglang make build-wasm     # zig comes from the ziglang package; or put zig on PATH / pass ZIG=/path/to/zig
 ```
 
-wasi-sdk builds the same module (~1 MB) if you prefer it:
+wasi-sdk builds the same module (~1 MB) if you prefer it (wasi-sdk 34.0 is the tested version: it builds, imports nothing and passes
+the whole jest suite):
 
 ```bash
 export WASI_SDK_PATH=/opt/wasi-sdk-34.0
 make build WASM_TOOLCHAIN=wasi-sdk
 ```
+
+**ABI version check.** On load the wrapper reads `BCLIBCFFI_get_version()` and the layout table (97 values) and refuses a module
+that is not of C ABI 3 (`AbiMismatchError`). Until bclibc tags `v3.0.0`, the pinned submodule reports a pre-tag build
+(`2.2.1-<n>-g<hash>`, or `0.1.0-git-<hash>` from a source tree without tags); the version check accepts those development builds and
+relies on the layout table instead. It will refuse a *tagged* 2.x release, and any other major.
+
+To see ABI drift early, the `bclibc main (ABI drift)` workflow builds and tests against the head of bclibc `main` (it commits nothing and is
+not a required check).
 
 ### Build
 
@@ -116,7 +126,12 @@ make build-ts       # TypeScript only  → generates dist/
 
 ```bash
 yarn test           # requires WASM to be built first (make build-wasm)
+yarn check:wasm     # the built module: no imports, 45 BCLIBCFFI_* exports, every function the wrapper uses
 ```
+
+Without `build/bclibc.js` a local `yarn test` still runs: it falls back to `__stubs__/`, the engine tests are skipped and only the
+pure-TypeScript ones (units, atmosphere, drag tables, ...) run. **In CI (`CI=true`) or with `REQUIRE_WASM=1` a missing build is an error**
+(`jest.config.js` refuses to start), so a green CI run never means "the engine tests were skipped"; `ALLOW_WASM_STUB=1` opts out.
 
 ### Lint & type-check
 
@@ -203,7 +218,7 @@ result.samples.forEach((p) => {
 | `DragModel`      | Ballistic coefficient + drag table (G1, G7, …)                                  |
 | `Ammo`           | Bullet + muzzle velocity + powder temperature                                   |
 | `Weapon`         | Sight height, twist rate, zero elevation                                        |
-| `Atmo`           | Atmospheric conditions (altitude, temp, pressure, humidity)                     |
+| `Atmo`           | Atmospheric conditions (altitude, temp, pressure, humidity); `temperatureAtAltitude`, `pressureAtAltitude`, `getDensityAndMachForAltitude`, `machC` / `machK` |
 | `Wind`           | Wind layer (velocity, direction, until-distance)                                |
 | `Shot`           | Combines all inputs; holds look/relative/cant angles and Coriolis               |
 | `Calculator`     | Engine wrapper; async `fire()`, `setWeaponZero()`, `barrelElevationForTarget()` |
@@ -646,6 +661,10 @@ hit.dangerSpace(atRange, targetHeight): Promise<DangerSpace>
 `energy`, `ogw`, `flag`
 
 ### Unit system
+
+The conversion factors are the exact SI / legal definitions, as in py_ballisticcalc: 1 ft = 0.3048 m, 1 lb = 0.45359237 kg (= 7000 gr),
+g0 = 9.80665 m/s², 1 nmi = 1852 m, 1 mile = 1609.344 m, 1 atm = 101325 Pa = 760 mmHg (so 1 atm = 1013.25 hPa exactly), 1 inch/100 yd and
+1 cm/100 m are the linear slopes 1/3600 and 1/10000 (not `atan`). An `Angular` is normalised to (-π, π] (540° is 180°, -270° is 90°).
 
 ```typescript
 // Construct a unit value
