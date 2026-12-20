@@ -50,6 +50,8 @@ top of it.
     - [Integration Method](#integration-method)
     - [Custom Calculator Config](#custom-calculator-config)
     - [Dense output and points between the rows](#dense-output-and-points-between-the-rows)
+    - [Engine API: apex, maximum range, lofted zero, raw integration](#engine-api-apex-maximum-range-lofted-zero-raw-integration)
+    - [Tolerances and config validation](#tolerances-and-config-validation)
   - [Browser / CDN Usage](#browser--cdn-usage)
     - [Via jsDelivr](#via-jsdelivr)
     - [Via unpkg](#via-unpkg)
@@ -477,6 +479,72 @@ Errors that are not a solver's have types of their own (`BclibcError`, with `kin
 
 ---
 
+### Engine API: apex, maximum range, lofted zero, raw integration
+
+`Calculator` has the operations of py_ballisticcalc's `EngineProtocol` (and of its engines), in camelCase. All are `async` and take a
+`Shot`; distances are a `Distance` or a number in the preferred units.
+
+| py_ballisticcalc                             | js-ballistics                                             | Returns                                             |
+| -------------------------------------------- | --------------------------------------------------------- | --------------------------------------------------- |
+| `find_apex(shot)`                            | `findApex(shot)`                                          | `TrajectoryData` (flag `APEX`)                      |
+| `find_max_range(shot, angle_bracket_deg)`    | `findMaxRange(shot, [0, 90])`                             | `[Distance, Angular]` (slant range, launch angle)   |
+| `zero_angle(shot, distance)`                 | `zeroAngle(shot, distance)`                               | `Angular`: total elevation, look angle included     |
+| `zero_point(shot, distance)`                 | `zeroPoint(shot, distance)`                               | `[Angular, TrajectoryData]` (terminal `RANGE` point) |
+| `find_zero_angle(shot, distance, lofted)`    | `findZeroAngle(shot, distance, lofted = false)`           | `Angular`                                           |
+| `find_zero_point(shot, distance, lofted)`    | `findZeroPoint(shot, distance, lofted = false)`           | `[Angular, TrajectoryData]`                         |
+| `integrate_raw_at(shot, key, value)`         | `integrateRawAt(shot, key, value)`                        | `[BaseTrajData, TrajectoryData]`                    |
+| `get_calc_step()`                            | `getCalcStep()`                                           | seconds                                             |
+| `get_step_stats()`, `integration_step_count` | `getStepStats()`, `integrationStepCount`                  | `[accepted, rejected]` of the last `fire`           |
+| `relative_tolerance`, `absolute_tolerance`   | `relativeTolerance`, `absoluteTolerance` (get and set)    | number                                              |
+| `APEX_IS_MAX_RANGE_RADIANS`, `ALLOWED_ZERO_ERROR_FEET` | `Calculator.APEX_IS_MAX_RANGE_RADIANS`, `Calculator.ALLOWED_ZERO_ERROR_FEET` | number              |
+
+The two zero searches are the ones of Python: `zeroAngle` / `zeroPoint` are Newton's method with Ridder's as the fallback (what
+`barrelElevationForTarget`, `setWeaponZero` and `aim` use, relative to the look angle and the weapon zero); `findZeroAngle` /
+`findZeroPoint` are Ridder's method only, and with `lofted: true` give the higher arc (between the elevation of maximum range and 89.9
+degrees) that reaches the same point. They return the total elevation (look angle included), as the Python engines do.
+`integrateRawAt` takes the key by the attribute names of Python's `BaseTrajData` (`"time"`, `"mach"`, `"position.x"`, `"position.y"`,
+`"position.z"`, `"velocity.x"`, `"velocity.y"`, `"velocity.z"`) or by a `BaseTrajDataInterpKey`; the value is in feet, seconds, feet per
+second.
+
+```typescript
+const calc = new Calculator();
+const apex = await calc.findApex(shot); // the shot needs a barrel elevation above 0
+const [maxRange, angle] = await calc.findMaxRange(shot); // or findMaxRange(shot, [0, 45])
+const low = await calc.findZeroAngle(shot, UNew.Meter(100));
+const high = await calc.findZeroAngle(shot, UNew.Meter(100), true); // lofted
+const [raw, full] = await calc.integrateRawAt(shot, "position.x", UNew.Meter(300).foot);
+```
+
+Not exposed: Python's private `_find_zero_newton` (Newton's method without the fallback), `error_at_distance` and `range_for_angle`
+(nested functions of the Python zero and max-range searches, not part of the protocol). bclibc has them (`BCLIBCFFI_engine_zero_angle`,
+`_error_at_distance`, `_range_for_angle`), and they can be added without a change to the existing API.
+
+---
+
+### Tolerances and config validation
+
+The adaptive methods (`CASH_KARP`, `DOPRI`, `TSITOURAS`) take `config.relativeTolerance` (finite and positive) and
+`config.absoluteTolerance` (finite and non-negative), both 1e-6 by default; they apply to every operation, and `fire` can override them for
+one call. The fixed-step methods ignore them. They are checked with the messages of py_ballisticcalc, as an `InvalidArgumentError` (a
+`ValueError` there): when the `Calculator` of an adaptive method is made, in the `relativeTolerance` / `absoluteTolerance` setters (any method), and at every operation:
+
+| value                                    | error                                                              |
+| ---------------------------------------- | ------------------------------------------------------------------ |
+| `relativeTolerance` NaN, infinite, <= 0  | `InvalidArgumentError`: `relative_tolerance must be finite and positive`   |
+| `absoluteTolerance` NaN, infinite, < 0   | `InvalidArgumentError`: `absolute_tolerance must be finite and non-negative` |
+| `gravityConstant` zero, positive, NaN, infinite | `InvalidArgumentError`: `gravity_constant must be negative and finite, in ft/s^2 with the y axis up, ...` (bclibc's text) |
+| `stepMultiplier` 0 or negative           | `InvalidArgumentError`: `DEFAULT_TIME_STEP (times cStepMultiplier) must be positive, got <step>` |
+| `stepMultiplier` NaN                     | `SolverRuntimeError`: `Non-finite integration state (NaN or Inf in position or velocity): ...` |
+
+```typescript
+const calc = new Calculator({ method: IntegrationMethod.DOPRI, config: { relativeTolerance: 1e-8 } });
+calc.absoluteTolerance = 1e-9;
+await calc.fire({ shot, trajectoryRange: 1000 });
+const [accepted, rejected] = calc.getStepStats(); // of that fire; a fixed-step method has [steps, 0]
+```
+
+---
+
 ## Browser / CDN Usage
 
 ### Via jsDelivr
@@ -540,6 +608,20 @@ calc.fire({
 
 calc.setWeaponZero(shot: Shot, distance: number | Distance): Promise<Angular>
 calc.barrelElevationForTarget(shot: Shot, distance: number | Distance): Promise<Angular>
+
+// the engine API (see "Engine API" above)
+calc.findApex(shot: Shot): Promise<TrajectoryData>
+calc.findMaxRange(shot: Shot, angleBracketDeg?: [number, number]): Promise<[Distance, Angular]>
+calc.zeroAngle(shot: Shot, distance: number | Distance): Promise<Angular>
+calc.zeroPoint(shot: Shot, distance: number | Distance): Promise<[Angular, TrajectoryData]>
+calc.findZeroAngle(shot: Shot, distance: number | Distance, lofted?: boolean): Promise<Angular>
+calc.findZeroPoint(shot: Shot, distance: number | Distance, lofted?: boolean): Promise<[Angular, TrajectoryData]>
+calc.integrateRawAt(shot: Shot, key: string | BaseTrajDataInterpKey, value: number): Promise<[BaseTrajData, TrajectoryData]>
+calc.getCalcStep(): number
+calc.getStepStats(): [number, number]
+calc.integrationStepCount: number
+calc.relativeTolerance: number   // get / set
+calc.absoluteTolerance: number   // get / set
 ```
 
 ### `HitResult`
