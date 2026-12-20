@@ -1,0 +1,543 @@
+/**
+ * The engine (`BCLIBCFFI_Engine`) and the dense trajectory (`BCLIBCFFI_TrajSeq`) of bclibc's C ABI v3, as JavaScript
+ * classes: handle lifetime, the upload of the config and the shot before every operation, and the results copied out of
+ * the module's memory.
+ *
+ * Rules followed here (they are the ones of the header, and of the finished Python wrapper py_ballisticcalc_ctypes):
+ *  - an engine handle is destroyed exactly once: by `close()` or, if that was not called, by a `FinalizationRegistry`
+ *    (the safety net; the registry holds the handle, never the engine). A use after `close()` is an error that says so,
+ *    and nothing reaches the library with a destroyed handle. A failed `engine_create` leaves nothing to destroy.
+ *  - the rows `engine_integrate` returns are borrowed from the engine (valid until its next `integrate` or destroy), and
+ *    the steps of a `TrajSeq` are borrowed from it (valid until the next `append`, `integrate` into it, or destroy): both
+ *    are copied into JavaScript objects before anything else runs, and a `TrajSeq` made for one call is always destroyed
+ *    (also on an error).
+ *  - the config and the shot are set again before every operation (the engine keeps no state of ours), the method first
+ *    (it resets the tolerances of an adaptive one), then the tolerances, then the config, then the shot.
+ *  - indices and enums travel as int32: an index is clamped, an enum that does not fit is a RangeError.
+ *  - the message of an `engine_*` operation loses the core's kind prefix; every other call's message is verbatim.
+ */
+
+import { Arena, BclibcExports, clampIndex, Status, toInt32 } from "./abi";
+import { Runtime } from "./runtime";
+import type {
+    _BaseTrajData,
+    _HitOutput,
+    _Interception,
+    _MaxRangeResult,
+    _ShotPropsInput,
+    _TrajectoryData,
+    _TrajectoryRequest,
+    _ZeroPointResult,
+} from "./types";
+import { BclibcError } from "../exceptions";
+
+export const APEX_IS_MAX_RANGE_RADIANS = 0.0003;
+export const ALLOWED_ZERO_ERROR_FEET = 1e-2;
+
+const TRAJ_FLAG_APEX = 16;
+const ADAPTIVE_METHODS = [3, 4, 5]; // CASH_KARP, DOPRI, TSITOURAS (BCLIBCFFI_IntegrationMethod)
+
+/** What a finalizer needs of a handle: the exports and the handle, never the object that owns it. */
+interface Held {
+    ex: BclibcExports;
+    handle: number;
+}
+
+/** Destroys the handle once: a second call (the finalizer after `close()`, or twice) does nothing. */
+export function destroyEngine(held: Held): void {
+    const handle = held.handle;
+    held.handle = 0;
+    if (handle) held.ex.BCLIBCFFI_engine_destroy(handle);
+}
+
+export function destroyTrajSeq(held: Held): void {
+    const handle = held.handle;
+    held.handle = 0;
+    if (handle) held.ex.BCLIBCFFI_traj_seq_destroy(handle);
+}
+
+// FinalizationRegistry is ES2021 and the package targets ES2020: it is looked up at run time (a host without it has no
+// safety net, `close()` / `destroy()` still work).
+interface Registry {
+    register(target: object, held: Held, token?: object): void;
+    unregister(token: object): void;
+}
+type RegistryConstructor = new (cleanup: (held: Held) => void) => Registry;
+const makeRegistry = (cleanup: (held: Held) => void): Registry | undefined => {
+    const Registry = (globalThis as { FinalizationRegistry?: RegistryConstructor })
+        .FinalizationRegistry;
+    return Registry ? new Registry(cleanup) : undefined;
+};
+
+const engineRegistry = makeRegistry(destroyEngine);
+const seqRegistry = makeRegistry(destroyTrajSeq);
+
+/** Reads the pointer a call wrote at `at` (a pointer is 4 bytes in wasm32). */
+const readPointer = (arena: Arena, at: number): number => arena.view().getUint32(at, true);
+
+/** A dense trajectory: a `BCLIBCFFI_TrajSeq` owned by the module, destroyed once by `destroy()` or when collected. */
+export class TrajSeq {
+    private readonly held: Held;
+
+    private constructor(
+        private readonly rt: Runtime,
+        handle: number
+    ) {
+        this.held = { ex: rt.ex, handle };
+        seqRegistry?.register(this, this.held, this.held);
+    }
+
+    static create(rt: Runtime): TrajSeq {
+        return rt.memory.withArena((arena) => {
+            const out = arena.alloc(4);
+            const err = arena.alloc(rt.L.error.size);
+            rt.check(arena, err, rt.ex.BCLIBCFFI_traj_seq_create(out, err));
+            const handle = readPointer(arena, out);
+            if (!handle)
+                throw new BclibcError(
+                    "BCLIBCFFI_traj_seq_create returned no handle",
+                    "runtime",
+                    Status.RUNTIME
+                );
+            return new TrajSeq(rt, handle);
+        });
+    }
+
+    /** The handle, for a call into the module: an error if the sequence was destroyed. */
+    get handle(): number {
+        if (!this.held.handle) throw new Error("trajectory sequence is destroyed");
+        return this.held.handle;
+    }
+
+    get destroyed(): boolean {
+        return this.held.handle === 0;
+    }
+
+    destroy(): void {
+        seqRegistry?.unregister(this.held);
+        destroyTrajSeq(this.held);
+    }
+
+    get length(): number {
+        return this.rt.ex.BCLIBCFFI_traj_seq_length(this.handle);
+    }
+
+    append(step: _BaseTrajData): void {
+        const rt = this.rt;
+        rt.memory.withArena((arena) => {
+            const p = arena.alloc(rt.L.baseTraj.size);
+            const err = arena.alloc(rt.L.error.size);
+            rt.writeBaseTraj(arena.view(), p, step);
+            rt.check(arena, err, rt.ex.BCLIBCFFI_traj_seq_append(this.handle, p, err));
+        });
+    }
+
+    /** The steps, copied out of the module (the module's view of them is borrowed: valid until the next append/destroy). */
+    toArray(): _BaseTrajData[] {
+        const rt = this.rt;
+        return rt.memory.withArena((arena) => {
+            const countPtr = arena.alloc(4);
+            const data = rt.ex.BCLIBCFFI_traj_seq_data(this.handle, countPtr);
+            const count = arena.view().getInt32(countPtr, true);
+            return rt.readRows(arena.view(), data, count, rt.L.baseTraj.size, (v, at) =>
+                rt.readBaseTraj(v, at)
+            );
+        });
+    }
+
+    /** The step at `idx` (a negative index counts from the end, normalised once by the library). */
+    get(idx: number): _BaseTrajData {
+        return this.one((arena, out, err) =>
+            this.rt.ex.BCLIBCFFI_traj_seq_get(this.handle, clampIndex(idx), out, err)
+        );
+    }
+
+    interpolateAt(idx: number, key: number, value: number): _BaseTrajData {
+        return this.one((arena, out, err) =>
+            this.rt.ex.BCLIBCFFI_traj_seq_interpolate_at(
+                this.handle,
+                clampIndex(idx),
+                toInt32("key", key),
+                value,
+                out,
+                err
+            )
+        );
+    }
+
+    getAt(key: number, value: number, startFromTime = 0): _BaseTrajData {
+        return this.one((arena, out, err) =>
+            this.rt.ex.BCLIBCFFI_traj_seq_get_at(
+                this.handle,
+                toInt32("key", key),
+                value,
+                startFromTime,
+                out,
+                err
+            )
+        );
+    }
+
+    getAtSlantHeight(lookAngleRad: number, value: number): _BaseTrajData {
+        return this.one((arena, out, err) =>
+            this.rt.ex.BCLIBCFFI_traj_seq_get_at_slant_height(
+                this.handle,
+                lookAngleRad,
+                value,
+                out,
+                err
+            )
+        );
+    }
+
+    private one(call: (arena: Arena, out: number, err: number) => number): _BaseTrajData {
+        const rt = this.rt;
+        return rt.memory.withArena((arena) => {
+            const out = arena.alloc(rt.L.baseTraj.size);
+            const err = arena.alloc(rt.L.error.size);
+            rt.check(arena, err, call(arena, out, err));
+            return rt.readBaseTraj(arena.view(), out);
+        });
+    }
+}
+
+/** An engine of the module. One engine is used by one call at a time (JavaScript is single-threaded: no lock). */
+export class Engine {
+    private readonly held: Held;
+
+    private constructor(
+        private readonly rt: Runtime,
+        handle: number
+    ) {
+        this.held = { ex: rt.ex, handle };
+        engineRegistry?.register(this, this.held, this.held);
+    }
+
+    /** `engine_create`. On a failure it throws and nothing is registered, so there is nothing to destroy later. */
+    static create(rt: Runtime): Engine {
+        return rt.memory.withArena((arena) => {
+            const out = arena.alloc(4);
+            const err = arena.alloc(rt.L.error.size);
+            rt.check(arena, err, rt.ex.BCLIBCFFI_engine_create(out, err));
+            const handle = readPointer(arena, out);
+            if (!handle)
+                throw new BclibcError(
+                    "BCLIBCFFI_engine_create returned no handle",
+                    "runtime",
+                    Status.RUNTIME
+                );
+            return new Engine(rt, handle);
+        });
+    }
+
+    /** Destroys the native engine. Idempotent; a later operation is an error. */
+    close(): void {
+        engineRegistry?.unregister(this.held);
+        destroyEngine(this.held);
+    }
+
+    get closed(): boolean {
+        return this.held.handle === 0;
+    }
+
+    /** The handle for a call into the module. */
+    private get handle(): number {
+        if (!this.held.handle) throw new Error("engine is closed");
+        return this.held.handle;
+    }
+
+    // --- set-up (the message of these calls is verbatim) ---------------------------------------------------------
+
+    /**
+     * The method first, then the tolerances of an adaptive method (`set_method` resets them to 1e-6), then the config,
+     * then the shot: the shot's `calc_step` is NaN, which `set_shot` resolves to the method default times
+     * `cStepMultiplier` with the method and config just set.
+     */
+    private upload(props: _ShotPropsInput, tolerances?: { rtol: number; atol: number }): void {
+        const rt = this.rt;
+        const h = this.handle;
+        const method = toInt32("method", props.method);
+        const maxIterations = toInt32("maxIterations", props.config.maxIterations);
+        rt.memory.withArena((arena) => {
+            const err = arena.alloc(rt.L.error.size);
+            rt.check(arena, err, rt.ex.BCLIBCFFI_engine_set_method(h, method, err));
+            if (tolerances && ADAPTIVE_METHODS.includes(method)) {
+                rt.check(
+                    arena,
+                    err,
+                    rt.ex.BCLIBCFFI_engine_set_tolerances(h, tolerances.rtol, tolerances.atol, err)
+                );
+            }
+            const cfg = arena.alloc(rt.L.config.size);
+            rt.writeConfig(arena.view(), cfg, { ...props.config, maxIterations });
+            rt.check(arena, err, rt.ex.BCLIBCFFI_engine_set_config(h, cfg, err));
+            const shot = rt.writeShot(arena, props);
+            rt.check(arena, err, rt.ex.BCLIBCFFI_engine_set_shot(h, shot, err));
+        });
+    }
+
+    /** The accepted/rejected steps of the integrator's last run (`engine_get_step_stats`). */
+    stepStats(): { integration_step_count: number; accepted: number; rejected: number } {
+        const rt = this.rt;
+        const h = this.handle;
+        return rt.memory.withArena((arena) => {
+            const out = arena.alloc(rt.L.stepStats.size);
+            const err = arena.alloc(rt.L.error.size);
+            rt.check(arena, err, rt.ex.BCLIBCFFI_engine_get_step_stats(h, out, err));
+            const v = arena.view();
+            const s = rt.L.stepStats;
+            return {
+                integration_step_count: v.getInt32(out + s.integration_step_count, true),
+                accepted: v.getInt32(out + s.accepted, true),
+                rejected: v.getInt32(out + s.rejected, true),
+            };
+        });
+    }
+
+    /** `engine_get_method`. */
+    get method(): number {
+        return this.rt.ex.BCLIBCFFI_engine_get_method(this.handle);
+    }
+
+    // --- operations (the message loses the core's kind prefix) ---------------------------------------------------
+
+    /**
+     * `engine_integrate`: the records, the termination reason, and with `request.dense_output` the accepted steps of the
+     * integrator (a `TrajSeq` of this call, destroyed before returning) and, for an adaptive method, their statistics.
+     * Everything is copied out before the call returns: a second `integrate` does not change a result already returned.
+     */
+    integrate(props: _ShotPropsInput, request: _TrajectoryRequest): _HitOutput {
+        const rt = this.rt;
+        const h = this.handle;
+        const flags = toInt32("filter_flags", request.filter_flags);
+        const adaptive = ADAPTIVE_METHODS.includes(props.method);
+        const dense = request.dense_output ? TrajSeq.create(rt) : null;
+        try {
+            this.upload(
+                props,
+                dense
+                    ? {
+                          rtol: request.relative_tolerance ?? 1e-6,
+                          atol: request.absolute_tolerance ?? 1e-6,
+                      }
+                    : undefined
+            );
+            const { trajectory, reason } = rt.memory.withArena((arena) => {
+                const records = arena.alloc(4);
+                const count = arena.alloc(4);
+                const reasonPtr = arena.alloc(4);
+                const err = arena.alloc(rt.L.error.size);
+                const status = rt.ex.BCLIBCFFI_engine_integrate(
+                    h,
+                    request.range_limit_ft,
+                    request.range_step_ft,
+                    request.time_step,
+                    flags,
+                    dense ? dense.handle : 0,
+                    records,
+                    count,
+                    reasonPtr,
+                    err
+                );
+                rt.check(arena, err, status, true);
+                // the rows are the engine's until its next integrate: copy them before anything else runs
+                const v = arena.view();
+                return {
+                    trajectory: rt.readRows(
+                        v,
+                        v.getUint32(records, true),
+                        v.getInt32(count, true),
+                        rt.L.traj.size,
+                        (view, at) => rt.readTraj(view, at)
+                    ),
+                    reason: v.getInt32(reasonPtr, true),
+                };
+            });
+            // A successful integration ends with 1..4; 0 (no terminate), 5 (a handler's stop) and anything else is an error.
+            if (reason < 1 || reason > 4) {
+                throw new BclibcError(
+                    `Unexpected termination reason ${reason} of a successful integration`,
+                    "runtime",
+                    Status.RUNTIME
+                );
+            }
+            const out: _HitOutput = {
+                trajectory,
+                dense_trajectory: dense ? dense.toArray() : [],
+                reason: reason as _HitOutput["reason"],
+            };
+            if (dense && adaptive) {
+                const { accepted, rejected } = this.stepStats();
+                out.step_stats = { accepted, rejected };
+            }
+            return out;
+        } finally {
+            dense?.destroy();
+        }
+    }
+
+    /** `engine_integrate_at`: integrates until `key` reaches `value`: the interpolated step and its full record. */
+    integrateAt(props: _ShotPropsInput, key: number, value: number): _Interception {
+        const rt = this.rt;
+        const h = this.handle;
+        const k = toInt32("key", key);
+        this.upload(props);
+        return rt.memory.withArena((arena) => {
+            const raw = arena.alloc(rt.L.baseTraj.size);
+            const full = arena.alloc(rt.L.traj.size);
+            const err = arena.alloc(rt.L.error.size);
+            rt.check(
+                arena,
+                err,
+                rt.ex.BCLIBCFFI_engine_integrate_at(h, k, value, raw, full, err),
+                true
+            );
+            const v = arena.view();
+            return { raw_data: rt.readBaseTraj(v, raw), full_data: rt.readTraj(v, full) };
+        });
+    }
+
+    /** `engine_trajectory_data_from_base`: the full record of a step, with the shot's atmosphere, drag and Coriolis data. */
+    trajectoryDataFromBase(
+        props: _ShotPropsInput,
+        step: _BaseTrajData,
+        flag: number
+    ): _TrajectoryData {
+        this.upload(props);
+        return this.fromBase(step, flag);
+    }
+
+    private fromBase(step: _BaseTrajData, flag: number): _TrajectoryData {
+        const rt = this.rt;
+        const h = this.handle;
+        const f = toInt32("flag", flag);
+        return rt.memory.withArena((arena) => {
+            const raw = arena.alloc(rt.L.baseTraj.size);
+            const out = arena.alloc(rt.L.traj.size);
+            const err = arena.alloc(rt.L.error.size);
+            rt.writeBaseTraj(arena.view(), raw, step);
+            rt.check(
+                arena,
+                err,
+                rt.ex.BCLIBCFFI_engine_trajectory_data_from_base(h, raw, f, out, err)
+            );
+            return rt.readTraj(arena.view(), out);
+        });
+    }
+
+    /** `engine_find_apex`, as a full record flagged APEX. */
+    findApex(props: _ShotPropsInput): _TrajectoryData {
+        const rt = this.rt;
+        const h = this.handle;
+        this.upload(props);
+        const apex = rt.memory.withArena((arena) => {
+            const out = arena.alloc(rt.L.baseTraj.size);
+            const err = arena.alloc(rt.L.error.size);
+            rt.check(arena, err, rt.ex.BCLIBCFFI_engine_find_apex(h, out, err), true);
+            return rt.readBaseTraj(arena.view(), out);
+        });
+        return this.fromBase(apex, TRAJ_FLAG_APEX);
+    }
+
+    /** `engine_find_max_range` over the elevations `lowAngleDeg`..`highAngleDeg`. */
+    findMaxRange(
+        props: _ShotPropsInput,
+        lowAngleDeg: number,
+        highAngleDeg: number
+    ): _MaxRangeResult {
+        const rt = this.rt;
+        const h = this.handle;
+        this.upload(props);
+        return rt.memory.withArena((arena) => {
+            const out = arena.alloc(rt.L.maxRange.size);
+            const err = arena.alloc(rt.L.error.size);
+            rt.check(
+                arena,
+                err,
+                rt.ex.BCLIBCFFI_engine_find_max_range(
+                    h,
+                    lowAngleDeg,
+                    highAngleDeg,
+                    APEX_IS_MAX_RANGE_RADIANS,
+                    out,
+                    err
+                ),
+                true
+            );
+            const v = arena.view();
+            return {
+                max_range_ft: v.getFloat64(out + rt.L.maxRange.max_range_ft, true),
+                angle_at_max_rad: v.getFloat64(out + rt.L.maxRange.angle_at_max_rad, true),
+            };
+        });
+    }
+
+    /** `engine_zero_angle_with_fallback` (Newton's method, Ridder's as the fallback): the total elevation, in radians. */
+    findZeroAngle(props: _ShotPropsInput, distanceFt: number): number {
+        const rt = this.rt;
+        const h = this.handle;
+        this.upload(props);
+        return rt.memory.withArena((arena) => {
+            const out = arena.alloc(8);
+            const err = arena.alloc(rt.L.error.size);
+            rt.check(
+                arena,
+                err,
+                rt.ex.BCLIBCFFI_engine_zero_angle_with_fallback(
+                    h,
+                    distanceFt,
+                    APEX_IS_MAX_RANGE_RADIANS,
+                    ALLOWED_ZERO_ERROR_FEET,
+                    out,
+                    err
+                ),
+                true
+            );
+            return arena.view().getFloat64(out, true);
+        });
+    }
+
+    /**
+     * `engine_zero_point_with_fallback`: the total elevation and the terminal point of the zero-finding iteration.
+     * `has_point` is false on a fast path (a close target, a vertical shot, ...): the angle is valid, `point` is zeros.
+     */
+    findZeroPoint(props: _ShotPropsInput, distanceFt: number): _ZeroPointResult {
+        const rt = this.rt;
+        const h = this.handle;
+        this.upload(props);
+        return rt.memory.withArena((arena) => {
+            const out = arena.alloc(rt.L.zeroPoint.size);
+            const err = arena.alloc(rt.L.error.size);
+            rt.check(
+                arena,
+                err,
+                rt.ex.BCLIBCFFI_engine_zero_point_with_fallback(
+                    h,
+                    distanceFt,
+                    APEX_IS_MAX_RANGE_RADIANS,
+                    ALLOWED_ZERO_ERROR_FEET,
+                    out,
+                    err
+                ),
+                true
+            );
+            const v = arena.view();
+            const z = rt.L.zeroPoint;
+            return {
+                angle_rad: v.getFloat64(out + z.angle_rad, true),
+                point: rt.readTraj(v, out + z.point),
+                has_point: v.getInt32(out + z.has_point, true) !== 0,
+            };
+        });
+    }
+}
+
+/** An engine for one call: created, used, and closed whatever happens. */
+export function withEngine<T>(rt: Runtime, fn: (engine: Engine) => T): T {
+    const engine = Engine.create(rt);
+    try {
+        return fn(engine);
+    } finally {
+        engine.close();
+    }
+}
