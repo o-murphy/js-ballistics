@@ -32,11 +32,6 @@ and this project adheres to
   gravity and the time-step checks are as before (`gravity_constant must be negative and finite ...`,
   `DEFAULT_TIME_STEP (times cStepMultiplier) must be positive, got ...`).
 
-### Known differences from the Python tests
-- The zero of a target closer than about twice the sight height with a NEGATIVE sight height (bore above the sight line) is `-45` degrees
-  for a target at the sight height's distance, not the `+45` of `test_negative_sight_height`: the short-cut of the Python engine has the sign of
-  the start height wrong, which bclibc fixed (its `test_zero_close_target.cpp`). The js follows bclibc.
-
 ## [3.2.1] - 2026-11-21
 
 ### Changed

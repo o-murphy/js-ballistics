@@ -248,9 +248,8 @@ const slowConfig = (method: number) =>
     });
 
     test("a negative sight height: the zero of a very close target is the straight line from the bore (test_negative_sight_height)", async () => {
-        // py_ballisticcalc's test expects +45 degrees: its short-cut has the sign of the start height wrong (it aims away from
-        // the line of sight). bclibc fixed it (tests/test_zero_close_target.cpp: atan2(target_y - start_height, target_x)): a
-        // bore 100 mm ABOVE the sight line, a target on it at 100 mm, is -45 degrees. The js follows bclibc.
+        // The bore is 100 mm above the sight line, so it must point down 45 degrees to meet the line at 100 mm
+        // (py_ballisticcalc master test_zeros.py expects -45.0, abs 1e-4).
         const dmShot = shot23();
         const shot = new Shot({ weapon: new Weapon({ sightHeight: UNew.Millimeter(-100) }), ammo: dmShot.ammo });
         const calc = new Calculator({ method });
