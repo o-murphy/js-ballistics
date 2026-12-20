@@ -8,7 +8,25 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [4.0.0] - 2026-12-20
+
+Built against bclibc's **C ABI v3** (the engine / dense-trajectory handle API of the `main` branch; the pinned submodule commit is
+`1795b50`). The module version check accepts pre-tag bclibc builds (`2.2.1-<n>-g<hash>`, `0.1.0-git-<hash>`) until bclibc tags `v3.0.0`;
+after that only a library of major 3 (any minor from the wrapper's) loads, and a tagged 2.x is refused (`AbiMismatchError`).
+The authority for the behaviour is py_ballisticcalc master, then bclibc, then this library.
+
 ### Added
+- **The C ABI v3 layer** (`src/wasm/abi.ts`, `engine.ts`, `runtime.ts`): the load-time checks (`BCLIBCFFI_get_version`, the 97-value layout
+  table `BCLIBCFFI_get_layout`: every size and offset of the wasm32 structs), the status table (`errorFromStatus`: solver errors rebuilt as
+  the Python ones, `InterceptionError.lastData`, the core's kind prefix stripped only for `engine_*` operations), int32 index clamping, an
+  `Engine` handle (destroyed once by `close()` or a `FinalizationRegistry`; the method, tolerances, config and shot are set before every
+  operation) and a `TrajSeq` handle (borrowed steps copied out, always destroyed). `MainModule` keeps its signatures.
+- `scripts/check-wasm.mjs` (`yarn check:wasm`): the built module is valid, imports nothing, exports the 45 `BCLIBCFFI_*` functions of
+  the C ABI v3 (+ `memory`, `malloc`, `free`), exports every function the wrapper uses, and reports the bclibc version.
+- CI: `test.yml` runs that check; `jest.config.js` **refuses to start without `build/bclibc.js` when `CI=true` / `REQUIRE_WASM=1`** (it used to fall
+  back to the stub and skip every engine test with a green result; `ALLOW_WASM_STUB=1` opts out); **`bclibc-main.yml`** (weekly / manual / on
+  wrapper changes, not a required check) builds and tests against the head of bclibc `main` without moving the pin, so ABI drift shows early.
+  The wasi-sdk 34.0 build (`make build-wasm WASM_TOOLCHAIN=wasi-sdk`) was verified: it builds (~1 MB, imports nothing) and passes the whole suite.
 - **The engine API of py_ballisticcalc's `EngineProtocol` on `Calculator`** (camelCase, `async`; existing methods unchanged):
   `findApex`, `findMaxRange(shot, angleBracketDeg = [0, 90])`, `integrateRawAt(shot, key, value)` (`integrate_raw_at`; the key by the
   attribute names of Python's `BaseTrajData`, e.g. `"position.x"`, or by the new `BaseTrajDataInterpKey`), `zeroAngle` / `zeroPoint`
@@ -32,7 +50,49 @@ and this project adheres to
 - The `RA4` drag table (`DragTables.RA4`), which py_ballisticcalc has and the js lacked.
 - `Shot.pitchForElevation(elevation)` and `Shot.checkCant()` (`_pitch_for_elevation` / `_check_cant`).
 
+- `Atmo.temperatureAtAltitude`, `pressureAtAltitude`, `getDensityAndMachForAltitude` (`[densityRatio, machFps]`; the cached base values within
+  30 ft of the base altitude, a warning above 36089 ft, `[0, mach]` for a vacuum), `Atmo.machC` and `Atmo.machK`
+  (`temperature_at_altitude`, `pressure_at_altitude`, `get_density_and_mach_for_altitude`, `machC`, `machK`).
+- `linearInterpolation` and `sectionalDensity` are exported from `drag_model`; `DragModel.toString()`.
+- Tests ported from py_ballisticcalc master that have a js counterpart: `test_units` (the exact factors, the angle normalisation),
+  `test_atmosphere` (the exact densities and the altitude accessors), `test_drag_tables`, `test_munition` (powder sensitivity),
+  `test_mbc` (the interpolation validation), `test_hitresult::test_tiny_step`, `TestTrajFlagName`; `wasm-required.test.ts`.
+  (`Sight` and `Weapon.sight` of Python have no counterpart in js: not ported.)
+
 ### Changed
+- **Unit conversion constants are the exact definitions of py_ballisticcalc master** (`src/unit.ts`; the raw units are unchanged: radian, inch,
+  m/s, grain, mmHg, ft·lbf). Old -> new, with the relative change of a conversion:
+
+  | unit | old | new (exact) | change |
+  | --- | --- | --- | --- |
+  | `Velocity.FPS` | `1 / 3.2808399` m/s | `0.3048` m/s | 1.5e-9 |
+  | `Velocity.MPH` | `1 / 2.23693629` m/s | `1609.344 / 3600` | 9.2e-10 |
+  | `Velocity.KT` | `1 / 1.94384449` m/s | `1852 / 3600` | 1.3e-9 |
+  | `Distance.NauticalMile` | 72913.3858 in | `1852 / 0.0254` = 72913.38582677... in | 3.7e-10 |
+  | `Angular.InchesPer100Yd` | `atan(v / 3600)` | `v / 3600` (linear) | 2.6e-6 at 10 in/100yd (2.6e-4 at 100) |
+  | `Angular.CmPer100M` | `atan(v / 10000)` | `v / 10000` (linear) | 3.3e-5 at 100 cm/100m (1 m per 100 m) |
+  | `Weight.Gram` | 15.4323584 gr | `7000 / (0.45359237 * 1000)` = 15.43235835... | 3.1e-9 |
+  | `Weight.Kilogram` | 15432.3584 gr | `7000 / 0.45359237` | 3.1e-9 |
+  | `Weight.Pound` | `1 / 0.000142857143` (6999.999993) gr | 7000 gr | 1.0e-9 |
+  | `Weight.Newton` | 151339.73750336 gr (**wrong, 96 times too big**) | `7000 / (0.45359237 * 9.80665)` = 1573.6626... gr | -0.99 |
+  | `Pressure.Bar`, `hPa` | 750.061683 mmHg per bar | `100000 / (101325 / 760)` = 750.0616827... | 3.9e-10 |
+  | `Pressure.PSI` | 51.714924102396 mmHg | `0.45359237 * 9.80665 / 0.0254^2 / (101325 / 760)` = 51.7149325... | 1.6e-7 |
+  | `Energy.Joule` | 0.737562149277 ft·lbf | `1 / (0.3048 * 0.45359237 * 9.80665)` | 3.6e-13 |
+
+  The other `Distance` units, `Velocity.MPS` / `KMH`, grain / ounce, mmHg / inHg, the other angular units and the temperatures keep their factors.
+  A factor table replaces the per-unit switches and a conversion is `value * factor` / `raw / factor`, as in Python (it was `value / 180 * pi`
+  etc.: a last-digit difference); the public `Unit` names are unchanged.
+  **Numeric impact on results:** inputs given in fps, yards, inches, grains, inHg and °F/°C give the same result bit for bit (a G7 .223 168 gr
+  2750 fps shot at 1000 yd: identical drop, velocity, time and energy); a result *read* in m/s or knots, or inputs given in m/s, hPa and °C,
+  move by 5e-10 .. 5e-9 relative; an atmosphere given in **PSI** moves by about 1.4e-7 (drop 1.5e-7, energy 2.8e-7 at 1000 yd). A value
+  in Newton or in/100yd / cm/100m changes by the figures above. All 4.7k tests of the previous release pass unchanged: none encoded an old constant.
+- **`Angular` is normalised to (-pi, pi]** as in Python (`540 deg` is `180 deg`, `-270 deg` is `90 deg`, `-180 deg` is `180 deg`, `270 deg` is
+  `-90 deg`). It reduced only a value above 2 pi (to [0, 2 pi)): a negative angle was kept, and `270 deg` stayed `270 deg`. An angle already
+  in range is stored as computed (no `(x + pi) % 2pi - pi` round trip, which would cost 1e-16 absolute).
+- `trajFlagName` joins the names in **bit order** like `TrajFlag.name` of Python (`"ZERO|MACH|APEX"`; it was alphabetical, `"APEX|MACH|ZERO"`);
+  it no longer adds a `ZERO` the value does not hold.
+- A one-point drag table (`DragModel`) is extended by a second point at `Mach + 0.1` with the same CD (Python's behaviour); `linearInterpolation`
+  throws `xp must be strictly increasing with no duplicates`; a `BCPoint` with `Mach: 0` or `V: 0` (a plain number) is "not specified", as in Python.
 - **The exact cant model** (as py_ballisticcalc master and bclibc): the barrel is pitched by `weapon.zeroElevation + relativeAngle` in the
   sight plane, which is rotated about the line of sight by the cant, so `Shot.barrelElevation` / `barrelAzimuth` are the exact elevation and
   azimuth of that direction (they were `look + cos(cant) * pitch` and `sin(cant) * pitch`; the same without a cant, bit for bit). The setter
@@ -49,10 +109,20 @@ and this project adheres to
   `DEFAULT_TIME_STEP (times cStepMultiplier) must be positive, got ...`).
 
 ### Fixed
+- Named drag tables: `makeDataPoints("G7")` (so `new DragModel({ dragTable: "G7" })` and `DragModelMultiBC({ dragTable: "G7" })`) returned the
+  global table itself, so a multi-BC model scaled `DragTables.G7` in place and every later G7 model was wrong; it is a copy now.
+- `Weight.Newton` (96 times too big) and the other unit constants of the table above.
+- The `mbc` tests compared with `toBeCloseTo(x, 1e-8)`, which is a precision of 0 digits; they use the 1e-8 / 1e-3 tolerances of Python now.
 - `Atmo.calculateAirDensity` with a pressure of 0 (a vacuum) was NaN (it divided by the pressure): it is 0, so `new Atmo({ pressure: 0 })`
   and `UNew.hPa(0)` are the same vacuum as `Vacuum`.
 - `new Wind({ maxDistanceFeet })` changed the default `untilDistance` of every wind made after it (it assigned the static
   `Wind.MAX_DISTANCE_FEET`); the maximum is now the wind's own (`wind.MAX_DISTANCE_FEET`), the static is the unchanged default.
+
+### Removed
+- **Support for bclibc C ABI v2 modules.** The wrapper loads a module of C ABI 3 only (the stateless `BCLIBCFFI_*_shot` calls of v2 and
+  the 100-value layout table are gone from bclibc); a tagged 2.x library is refused with `AbiMismatchError`. Rebuild the module with
+  `make build-wasm` (`lib/bclibc` at `1795b50` or later). No public name of the library was removed.
+- The library's own error text for tolerances ("Dormand-Prince relative tolerance must be ...") and the approximate constants listed above.
 
 ## [3.2.1] - 2026-11-21
 
@@ -465,7 +535,8 @@ Maintenance release: no source or API changes.
 
 ---
 
-[Unreleased]: https://github.com/o-murphy/js-ballistics/compare/v3.2.1...HEAD
+[Unreleased]: https://github.com/o-murphy/js-ballistics/compare/v4.0.0...HEAD
+[4.0.0]: https://github.com/o-murphy/js-ballistics/compare/v3.2.1...v4.0.0
 [3.2.1]: https://github.com/o-murphy/js-ballistics/compare/v3.2.0...v3.2.1
 [3.2.0]: https://github.com/o-murphy/js-ballistics/compare/v3.1.1...v3.2.0
 [3.1.1]: https://github.com/o-murphy/js-ballistics/compare/v3.1.0...v3.1.1
