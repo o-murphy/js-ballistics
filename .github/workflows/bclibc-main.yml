@@ -1,0 +1,63 @@
+name: bclibc main (ABI drift)
+
+# Builds and tests the wrapper against the head of bclibc `main` instead of the commit the submodule pins, so that a
+# change of bclibc's C ABI (or of its behaviour) shows early. It commits nothing and does not move the pin.
+# Not a required check (continue-on-error): a red run means "look at bclibc main", not "this branch is broken".
+
+on:
+  schedule:
+    - cron: "17 5 * * 1" # weekly, Monday
+  workflow_dispatch:
+  pull_request:
+    branches:
+      - "*"
+    paths:
+      - "src/wasm/**"
+      - "scripts/check-wasm.mjs"
+      - ".github/workflows/bclibc-main.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bclibc-main:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Init bclibc submodule at the pinned commit
+        run: git submodule update --init lib/bclibc
+
+      - name: Move the submodule checkout to bclibc main (not committed)
+        run: |
+          echo "pinned:  $(git -C lib/bclibc describe --tags --always)"
+          git -C lib/bclibc fetch --depth=200 --tags origin main
+          git -C lib/bclibc checkout --detach FETCH_HEAD
+          echo "main:    $(git -C lib/bclibc describe --tags --always)"
+          git submodule status lib/bclibc
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          python-version: "3.13"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: "yarn"
+
+      - run: yarn install --frozen-lockfile
+
+      - name: Build WASM from bclibc main
+        run: uv run --no-project --with ziglang make build-wasm
+
+      - name: Check the WASM module (exports/imports of the C ABI)
+        run: node scripts/check-wasm.mjs
+
+      - name: TypeScript type check
+        run: npx tsc --noEmit
+
+      - name: Run tests against bclibc main
+        run: yarn test

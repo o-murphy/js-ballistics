@@ -1,3 +1,8 @@
+import { assertWasmBuilt } from "./jest.wasm.js";
+
+// Fails the run in CI (or with REQUIRE_WASM=1) when the WASM is not built; otherwise the stub fallback below applies.
+assertWasmBuilt({ root: import.meta.dirname });
+
 export default {
     preset: "ts-jest/presets/js-with-ts-esm",
     testEnvironment: "node",
