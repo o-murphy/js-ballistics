@@ -8,6 +8,35 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Added
+- **The engine API of py_ballisticcalc's `EngineProtocol` on `Calculator`** (camelCase, `async`; existing methods unchanged):
+  `findApex`, `findMaxRange(shot, angleBracketDeg = [0, 90])`, `integrateRawAt(shot, key, value)` (`integrate_raw_at`; the key by the
+  attribute names of Python's `BaseTrajData`, e.g. `"position.x"`, or by the new `BaseTrajDataInterpKey`), `zeroAngle` / `zeroPoint`
+  (`zero_angle` / `zero_point`: Newton's method with Ridder's as the fallback, the total elevation), and `findZeroAngle` / `findZeroPoint`
+  (`find_zero_angle` / `find_zero_point`: Ridder's method, `lofted = true` for the higher arc). Mapped on bclibc's `engine_find_apex`,
+  `_find_max_range`, `_integrate_at`, `_zero_angle_with_fallback`, `_zero_point_with_fallback`, `_find_zero_angle` and `_find_zero_point`.
+  The module has `findZeroAngleRidder` / `findZeroPointRidder`. Not exposed: Python's private `_find_zero_newton`, and
+  `error_at_distance` / `range_for_angle` (nested functions of its searches, not in the protocol).
+- `Calculator.relativeTolerance` / `absoluteTolerance` (get and set, default 1e-6), `getCalcStep()`, `getStepStats()` (`[accepted, rejected]`
+  of the last `fire`; a fixed-step method has `[steps, 0]`), `integrationStepCount`, and the constants
+  `Calculator.APEX_IS_MAX_RANGE_RADIANS` (0.0003) and `Calculator.ALLOWED_ZERO_ERROR_FEET` (0.01).
+- `HitOutput.integration_step_count`: the steps of the integration, for every method (`step_stats` is still only for the adaptive ones).
+- Tests: the engine API, the tolerances and the config validation of the Python spec (`__tests__/engine-api.test.ts`,
+  `engine-config.test.ts`) and the trajectory-filter / flag tests of `test_trajectory.py` and `test_incomplete_shots.py`
+  (`trajectory-filter.test.ts`), each on all six integration methods.
+
+### Changed
+- A tolerance that is not valid is an `InvalidArgumentError` with the message of py_ballisticcalc (`relative_tolerance must be finite and
+  positive`, `absolute_tolerance must be finite and non-negative`), raised when the `Calculator` of an adaptive method is made, in the setters
+  and at every operation. It used to be the library's text ("Dormand-Prince relative tolerance must be ..."), at the first call only. The
+  gravity and the time-step checks are as before (`gravity_constant must be negative and finite ...`,
+  `DEFAULT_TIME_STEP (times cStepMultiplier) must be positive, got ...`).
+
+### Known differences from the Python tests
+- The zero of a target closer than about twice the sight height with a NEGATIVE sight height (bore above the sight line) is `-45` degrees
+  for a target at the sight height's distance, not the `+45` of `test_negative_sight_height`: the short-cut of the Python engine has the sign of
+  the start height wrong, which bclibc fixed (its `test_zero_close_target.cpp`). The js follows bclibc.
+
 ## [3.2.1] - 2026-11-21
 
 ### Changed
