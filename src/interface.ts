@@ -229,8 +229,8 @@ class Calculator {
      * @param options.filterFlags Trajectory data filter flags (default: ALL)
      * @param options.denseOutput Whether to also keep the accepted steps of the integrator (default: false): `HitResult.denseSteps`,
      *     which `HitResult.getAt` interpolates in (time, distance, slant height)
-     * @param options.relativeTolerance Relative tolerance of the adaptive methods (CASH_KARP, DOPRI, TSITOURAS) with `denseOutput` (default: 1e-6)
-     * @param options.absoluteTolerance Absolute tolerance of the adaptive methods with `denseOutput` (default: 1e-6)
+     * @param options.relativeTolerance Relative tolerance of the adaptive methods (CASH_KARP, DOPRI, TSITOURAS) of this call, over `config.relativeTolerance` (default: 1e-6)
+     * @param options.absoluteTolerance Absolute tolerance of the adaptive methods of this call, over `config.relativeTolerance` (default: 1e-6)
      * @param options.raiseRangeError Should throw an error on termination (default: false)
      * @returns The complete trajectory result including hit data
      *

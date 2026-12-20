@@ -285,6 +285,45 @@ export const Status = {
 const utf8 = new TextDecoder();
 
 /**
+ * `fn()`, then `cleanup()` whatever happened. An error of `fn` is never replaced by one of `cleanup` (the secondary error is
+ * dropped: it is the first one that explains the failure); after a success the error of `cleanup` is the result.
+ */
+export function runThenCleanup<T>(fn: () => T, cleanup: () => void): T {
+    let result: T;
+    try {
+        result = fn();
+    } catch (error) {
+        try {
+            cleanup();
+        } catch {
+            // secondary: the original error is the one to report
+        }
+        throw error;
+    }
+    cleanup();
+    return result;
+}
+
+/** A number as Python's `repr(float)` writes it (`0.0`, `-0.0`, `2500.0`, `2.5e-06`, `-2.5e+17`): for the messages that print one. */
+export function pythonFloatRepr(x: number): string {
+    if (Number.isNaN(x)) return "nan";
+    if (!Number.isFinite(x)) return x < 0 ? "-inf" : "inf";
+    if (x === 0) return Object.is(x, -0) ? "-0.0" : "0.0";
+    const [mantissa, exponentText] = Math.abs(x).toExponential().split("e"); // the shortest digits that round-trip
+    const exponent = Number(exponentText);
+    const digits = mantissa.replace(".", "");
+    const sign = x < 0 ? "-" : "";
+    if (exponent < -4 || exponent >= 16) {
+        const head = digits.length > 1 ? `${digits[0]}.${digits.slice(1)}` : digits;
+        const abs = Math.abs(exponent);
+        return `${sign}${head}e${exponent < 0 ? "-" : "+"}${abs < 10 ? "0" : ""}${abs}`;
+    }
+    if (exponent < 0) return `${sign}0.${"0".repeat(-exponent - 1)}${digits}`;
+    if (digits.length <= exponent + 1) return `${sign}${digits}${"0".repeat(exponent + 1 - digits.length)}.0`;
+    return `${sign}${digits.slice(0, exponent + 1)}.${digits.slice(exponent + 1)}`;
+}
+
+/**
  * A view of the module's memory and the allocations made in it for one call. The memory is looked at again after
  * every call into the module: it may have grown, and a grown memory detaches the old `ArrayBuffer`.
  */
@@ -298,11 +337,7 @@ export class Memory {
     /** Runs `fn` with an arena: what it allocates is freed when it is done, whatever happens. */
     withArena<T>(fn: (arena: Arena) => T): T {
         const arena = new Arena(this.ex);
-        try {
-            return fn(arena);
-        } finally {
-            arena.free();
-        }
+        return runThenCleanup(() => fn(arena), () => arena.free());
     }
 }
 

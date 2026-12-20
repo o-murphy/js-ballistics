@@ -17,7 +17,7 @@
  *  - the message of an `engine_*` operation loses the core's kind prefix; every other call's message is verbatim.
  */
 
-import { Arena, BclibcExports, clampIndex, Status, toInt32 } from "./abi";
+import { Arena, BclibcExports, clampIndex, pythonFloatRepr, runThenCleanup, Status, toInt32 } from "./abi";
 import { Runtime } from "./runtime";
 import type {
     _BaseTrajData,
@@ -29,13 +29,38 @@ import type {
     _TrajectoryRequest,
     _ZeroPointResult,
 } from "./types";
-import { BclibcError } from "../exceptions";
+import { BclibcError, InvalidArgumentError, SolverRuntimeError } from "../exceptions";
 
 export const APEX_IS_MAX_RANGE_RADIANS = 0.0003;
 export const ALLOWED_ZERO_ERROR_FEET = 1e-2;
 
 const TRAJ_FLAG_APEX = 16;
 const ADAPTIVE_METHODS = [3, 4, 5]; // CASH_KARP, DOPRI, TSITOURAS (BCLIBCFFI_IntegrationMethod)
+const DEFAULT_TOLERANCE = 1e-6;
+/** The base step of each method (`DEFAULT_TIME_STEP` of the Python engines): RK4, Euler (feet), Verlet, then the adaptive ones. */
+const DEFAULT_TIME_STEP: Record<number, number> = { 0: 0.0025, 1: 0.5, 2: 0.001, 3: 0.0025, 4: 0.0025, 5: 0.0025 };
+
+/**
+ * The check of `_calc_step` of py_ballisticcalc_ctypes, before anything is set: `set_shot` replaces a step that is NaN or not
+ * positive by the method's default, which would hide a bad `stepMultiplier`. NaN is a SolverRuntimeError with the text of a
+ * non-finite integration, 0 or less is a ValueError (an `InvalidArgumentError` here). An unknown method has no base step: the
+ * library answers it.
+ */
+function checkCalcStep(method: number, stepMultiplier: number): void {
+    const base = DEFAULT_TIME_STEP[method];
+    if (base === undefined) return;
+    const step = base * stepMultiplier;
+    if (Number.isNaN(step)) {
+        throw new SolverRuntimeError(
+            "Non-finite integration state (NaN or Inf in position or velocity): check the shot, atmosphere and configuration inputs"
+        );
+    }
+    if (step <= 0) {
+        throw new InvalidArgumentError(
+            `DEFAULT_TIME_STEP (times cStepMultiplier) must be positive, got ${pythonFloatRepr(step)}`
+        );
+    }
+}
 
 /** What a finalizer needs of a handle: the exports and the handle, never the object that owns it. */
 interface Held {
@@ -249,24 +274,27 @@ export class Engine {
     // --- set-up (the message of these calls is verbatim) ---------------------------------------------------------
 
     /**
-     * The method first, then the tolerances of an adaptive method (`set_method` resets them to 1e-6), then the config,
-     * then the shot: the shot's `calc_step` is NaN, which `set_shot` resolves to the method default times
-     * `cStepMultiplier` with the method and config just set.
+     * The step multiplier is checked, then the method is set, then the tolerances of an adaptive method (`set_method` resets
+     * them to 1e-6; they are the config's, or the request's over them, on EVERY operation, as in the Python adaptive
+     * engines), then the config, then the shot: the shot's `calc_step` is NaN, which `set_shot` resolves to the method
+     * default times `cStepMultiplier` with the method and config just set.
      */
-    private upload(props: _ShotPropsInput, tolerances?: { rtol: number; atol: number }): void {
+    private upload(
+        props: _ShotPropsInput,
+        override?: { relative_tolerance?: number; absolute_tolerance?: number }
+    ): void {
         const rt = this.rt;
         const h = this.handle;
         const method = toInt32("method", props.method);
         const maxIterations = toInt32("maxIterations", props.config.maxIterations);
+        checkCalcStep(method, props.config.stepMultiplier);
+        const rtol = override?.relative_tolerance ?? props.config.relativeTolerance ?? DEFAULT_TOLERANCE;
+        const atol = override?.absolute_tolerance ?? props.config.absoluteTolerance ?? DEFAULT_TOLERANCE;
         rt.memory.withArena((arena) => {
             const err = arena.alloc(rt.L.error.size);
             rt.check(arena, err, rt.ex.BCLIBCFFI_engine_set_method(h, method, err));
-            if (tolerances && ADAPTIVE_METHODS.includes(method)) {
-                rt.check(
-                    arena,
-                    err,
-                    rt.ex.BCLIBCFFI_engine_set_tolerances(h, tolerances.rtol, tolerances.atol, err)
-                );
+            if (ADAPTIVE_METHODS.includes(method)) {
+                rt.check(arena, err, rt.ex.BCLIBCFFI_engine_set_tolerances(h, rtol, atol, err));
             }
             const cfg = arena.alloc(rt.L.config.size);
             rt.writeConfig(arena.view(), cfg, { ...props.config, maxIterations });
@@ -312,16 +340,8 @@ export class Engine {
         const flags = toInt32("filter_flags", request.filter_flags);
         const adaptive = ADAPTIVE_METHODS.includes(props.method);
         const dense = request.dense_output ? TrajSeq.create(rt) : null;
-        try {
-            this.upload(
-                props,
-                dense
-                    ? {
-                          rtol: request.relative_tolerance ?? 1e-6,
-                          atol: request.absolute_tolerance ?? 1e-6,
-                      }
-                    : undefined
-            );
+        return runThenCleanup(() => {
+            this.upload(props, request);
             const { trajectory, reason } = rt.memory.withArena((arena) => {
                 const records = arena.alloc(4);
                 const count = arena.alloc(4);
@@ -366,14 +386,12 @@ export class Engine {
                 dense_trajectory: dense ? dense.toArray() : [],
                 reason: reason as _HitOutput["reason"],
             };
-            if (dense && adaptive) {
+            if (adaptive) {
                 const { accepted, rejected } = this.stepStats();
                 out.step_stats = { accepted, rejected };
             }
             return out;
-        } finally {
-            dense?.destroy();
-        }
+        }, () => dense?.destroy());
     }
 
     /** `engine_integrate_at`: integrates until `key` reaches `value`: the interpolated step and its full record. */
@@ -535,9 +553,5 @@ export class Engine {
 /** An engine for one call: created, used, and closed whatever happens. */
 export function withEngine<T>(rt: Runtime, fn: (engine: Engine) => T): T {
     const engine = Engine.create(rt);
-    try {
-        return fn(engine);
-    } finally {
-        engine.close();
-    }
+    return runThenCleanup(() => fn(engine), () => engine.close());
 }
