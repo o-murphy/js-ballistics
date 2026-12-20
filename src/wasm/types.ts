@@ -20,7 +20,14 @@ export type _Config = {
   maximumDrop: number,
   maxIterations: number,
   gravityConstant: number,
-  minimumAltitude: number
+  minimumAltitude: number,
+  /**
+   * Tolerances of the adaptive methods (CASH_KARP, DOPRI, TSITOURAS), applied to every operation of the engine (as the config
+   * of the Python adaptive engines does): finite and positive. Default 1e-6. Not used by the fixed-step methods.
+   */
+  relativeTolerance?: number,
+  /** Finite and non-negative. Default 1e-6. */
+  absoluteTolerance?: number
 };
 
 export type _Wind = {
@@ -42,7 +49,7 @@ export type _TrajectoryRequest = {
   /** Also return the accepted steps of the integrator (`_HitOutput.dense_trajectory`). */
   dense_output: boolean,
   filter_flags: _TrajFlag,
-  /** Tolerances of the adaptive methods (CASH_KARP, DOPRI, TSITOURAS) when `dense_output` is on: finite and positive. Default 1e-6. */
+  /** Tolerance of an adaptive method (CASH_KARP, DOPRI, TSITOURAS) for this integration, over the config's: finite and positive. Default 1e-6. */
   relative_tolerance?: number,
   /** Finite and non-negative. Default 1e-6. */
   absolute_tolerance?: number

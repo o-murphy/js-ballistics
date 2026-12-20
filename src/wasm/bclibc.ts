@@ -3,7 +3,7 @@
  * of the arguments into the module's memory, the calls, and the results read back.
  */
 
-import { BclibcExports, decodeBase64, toInt32 } from "./abi";
+import { BclibcExports, decodeBase64, registerTrajectoryDataFactory, toInt32 } from "./abi";
 import { ALLOWED_ZERO_ERROR_FEET, APEX_IS_MAX_RANGE_RADIANS, withEngine } from "./engine";
 import { Runtime } from "./runtime";
 import type {
@@ -24,7 +24,16 @@ export async function instantiate(base64: string): Promise<MainModule> {
     const { instance } = await WebAssembly.instantiate(bytes as BufferSource, {});
     const ex = instance.exports as unknown as BclibcExports;
     ex._initialize?.(); // a reactor: the static initializers run here, once
-    return new Bclibc(new Runtime(ex)).module();
+    // The last valid point of an InterceptionError is a TrajectoryData, whatever was imported first: that file imports this
+    // package (a static import back would be a cycle), so it is loaded here, when a module is made, and registered.
+    const { TrajectoryData } = await import("../trajectory_data");
+    registerTrajectoryDataFactory((raw) => TrajectoryData.fromWasmTrajectoryData(raw as unknown as _TrajectoryData));
+    return moduleOn(new Runtime(ex));
+}
+
+/** The module the library uses, on a runtime that is already checked (the tests make it on a runtime whose calls are spied). */
+export function moduleOn(rt: Runtime): MainModule {
+    return new Bclibc(rt).module();
 }
 
 /**
@@ -98,6 +107,8 @@ class Bclibc {
         method: number
     ): _TrajectoryData =>
         this.rt.memory.withArena((arena) => {
+            // int32 arguments: one that does not fit is a RangeError, never wrapped around to another key or method
+            const [k, f, m] = [toInt32("key", key), toInt32("flag", flag), toInt32("method", method)];
             const size = this.rt.L.traj.size;
             const [a, b, c, out] = [arena.alloc(size), arena.alloc(size), arena.alloc(size), arena.alloc(size)];
             const err = arena.alloc(this.rt.L.error.size);
@@ -108,7 +119,7 @@ class Bclibc {
             this.rt.check(
                 arena,
                 err,
-                this.ex.BCLIBCFFI_interpolate_trajectory_data(key, value, a, b, c, flag, method, out, err)
+                this.ex.BCLIBCFFI_interpolate_trajectory_data(k, value, a, b, c, f, m, out, err)
             );
             return this.rt.readTraj(arena.view(), out);
         });
