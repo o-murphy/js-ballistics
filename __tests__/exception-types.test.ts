@@ -16,22 +16,22 @@ import {
     InvalidArgumentError,
     OutOfBoundsError,
 } from "../src/exceptions";
-import { errorFromStatus, LAYOUT_FIELD_COUNT, layoutIndex, parseLayout, Status } from "../src/wasm/abi";
+import { errorFromStatus, EXPECTED_LAYOUT, parseLayout, Status } from "../src/wasm/abi";
 import { testWasm } from "./wasmAvailable";
 import { plainShot } from "./_rawShot";
 
-// A BCLIBCFFI_Error in memory, by a layout of our own (the offsets are only needed to be consistent).
-const values = new Array<number>(LAYOUT_FIELD_COUNT).fill(0);
-values.splice(layoutIndex("error"), 7, 560, 0, 4, 520, 528, 536, 544); // size, code, message, f64_0..2, i32_0
-const layout = parseLayout(values);
+// A BCLIBCFFI_Error in memory, by the layout of ABI v3 (wasm32).
+const layout = parseLayout(EXPECTED_LAYOUT);
+// 5 is reserved in v3 (the catch-all of the removed v2 API): never returned, an error of the most general kind if seen.
+const RESERVED_STATUS = 5;
 
 function errorOf(code: number, message: string, f64: [number, number, number] = [0, 0, 0], i32 = 0): Error {
-    const buffer = new ArrayBuffer(560);
+    const buffer = new ArrayBuffer(layout.error.size);
     const view = new DataView(buffer);
-    view.setInt32(0, code, true);
-    new TextEncoder().encodeInto(message, new Uint8Array(buffer, 4, 512));
-    f64.forEach((x, i) => view.setFloat64(520 + i * 8, x, true));
-    view.setInt32(544, i32, true);
+    view.setInt32(layout.error.code, code, true);
+    new TextEncoder().encodeInto(message, new Uint8Array(buffer, layout.error.message, 512));
+    f64.forEach((x, i) => view.setFloat64(layout.error.f64_0 + i * 8, x, true));
+    view.setInt32(layout.error.i32_0, i32, true);
     return errorFromStatus(view, 0, layout);
 }
 
@@ -97,7 +97,7 @@ describe("Exception Type Conversion", () => {
     });
 
     test("any other status is a plain Error, with the message", () => {
-        const e = errorOf(Status.GENERIC, "something else");
+        const e = errorOf(RESERVED_STATUS, "something else");
         expect(e).toBeInstanceOf(Error);
         expect(e).not.toBeInstanceOf(SolverRuntimeError);
         expect(e.message).toBe("something else");
@@ -105,7 +105,7 @@ describe("Exception Type Conversion", () => {
     });
 
     test("a message of the whole 512 bytes has no terminator to look for", () => {
-        expect(errorOf(Status.GENERIC, "x".repeat(512)).message).toHaveLength(512);
+        expect(errorOf(RESERVED_STATUS, "x".repeat(512)).message).toHaveLength(512);
     });
 
     testWasm("OutOfRangeError comes out of the module", async () => {
