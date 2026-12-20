@@ -10,12 +10,42 @@ import {
     _TrajFlag,
     HitOutput,
     TrajFlag,
+    BaseTrajData,
+    BaseTrajDataInterpKey,
 } from "./_wasm";
+import {
+    ALLOWED_ZERO_ERROR_FEET,
+    APEX_IS_MAX_RANGE_RADIANS,
+    DEFAULT_TIME_STEP,
+    checkAbsoluteTolerance,
+    checkRelativeTolerance,
+} from "./wasm/engine";
 import { HitResult, TrajectoryData } from "./trajectory_data";
 import { cGravityImperial } from "./constants";
-import { SolverRuntimeError } from "./exceptions";
+import { InvalidArgumentError, SolverRuntimeError } from "./exceptions";
 
-export { Calculator };
+export { Calculator, APEX_IS_MAX_RANGE_RADIANS, ALLOWED_ZERO_ERROR_FEET };
+
+/** Default tolerance of the adaptive methods (relative and absolute) */
+export const cDefaultTolerance = 1e-6;
+
+const ADAPTIVE = [IntegrationMethod.CASH_KARP, IntegrationMethod.DOPRI, IntegrationMethod.TSITOURAS] as const;
+const isAdaptive = (method: IntegrationMethod): boolean => (ADAPTIVE as readonly number[]).includes(method);
+
+/**
+ * The keys `Calculator.integrateRawAt` integrates to, by the attribute names of py_ballisticcalc's `BaseTrajData`
+ * (its `key_attribute`).
+ */
+export const BASE_TRAJ_KEYS: Readonly<Record<string, BaseTrajDataInterpKey>> = {
+    time: BaseTrajDataInterpKey.TIME,
+    mach: BaseTrajDataInterpKey.MACH,
+    "position.x": BaseTrajDataInterpKey.POS_X,
+    "position.y": BaseTrajDataInterpKey.POS_Y,
+    "position.z": BaseTrajDataInterpKey.POS_Z,
+    "velocity.x": BaseTrajDataInterpKey.VEL_X,
+    "velocity.y": BaseTrajDataInterpKey.VEL_Y,
+    "velocity.z": BaseTrajDataInterpKey.VEL_Z,
+};
 
 /** Maximum allowed slant-error in feet to end zero search */
 export const cZeroFindingAccuracy = 0.000005;
@@ -72,6 +102,14 @@ class Calculator {
     public method: IntegrationMethod;
     public config: Config;
 
+    /** Radians from vertical where the apex is the maximum range (`APEX_IS_MAX_RANGE_RADIANS` of the Python base engine) */
+    static readonly APEX_IS_MAX_RANGE_RADIANS = APEX_IS_MAX_RANGE_RADIANS;
+
+    /** Allowed range error (along the sight line), in feet, of a zero angle (`ALLOWED_ZERO_ERROR_FEET` of the Python base engine) */
+    static readonly ALLOWED_ZERO_ERROR_FEET = ALLOWED_ZERO_ERROR_FEET;
+
+    private _stepStats: [number, number] = [0, 0];
+
     /**
      * Creates an instance of Calculator.
      *
@@ -83,6 +121,12 @@ class Calculator {
         options = options ?? {};
         this.method = options.method ?? IntegrationMethod.RK4;
         this.config = { ...DEFAULT_CONFIG, ...(options.config ?? {}) };
+
+        // The adaptive engines of Python check their tolerances when they are made (ValueError)
+        if (isAdaptive(this.method)) {
+            if (this.config.relativeTolerance !== undefined) checkRelativeTolerance(this.config.relativeTolerance);
+            if (this.config.absoluteTolerance !== undefined) checkAbsoluteTolerance(this.config.absoluteTolerance);
+        }
 
         // Ensure maximumDrop and minimumAltitude are negative (like Python does)
         // C++ engine expects: height < maximumDrop (triggers when bullet drops too far)
@@ -216,6 +260,207 @@ class Calculator {
         return shot.weapon.zeroElevation;
     }
 
+    // region Engine API (EngineProtocol of py_ballisticcalc, camelCase)
+
+    /**
+     * Relative local-error tolerance of the adaptive methods (CASH_KARP, DOPRI, TSITOURAS), `config.relativeTolerance`
+     * (default 1e-6): finite and positive, else an `InvalidArgumentError` ("relative_tolerance must be finite and positive").
+     * A fixed-step method does not use it.
+     */
+    get relativeTolerance(): number {
+        return this.config.relativeTolerance ?? cDefaultTolerance;
+    }
+
+    set relativeTolerance(value: number) {
+        checkRelativeTolerance(value);
+        this.config.relativeTolerance = value;
+    }
+
+    /**
+     * Absolute local-error tolerance of the adaptive methods, `config.absoluteTolerance` (default 1e-6), one scalar for all
+     * six state components: finite and non-negative, else an `InvalidArgumentError` ("absolute_tolerance must be finite and
+     * non-negative").
+     */
+    get absoluteTolerance(): number {
+        return this.config.absoluteTolerance ?? cDefaultTolerance;
+    }
+
+    set absoluteTolerance(value: number) {
+        checkAbsoluteTolerance(value);
+        this.config.absoluteTolerance = value;
+    }
+
+    /** The integration step in seconds: the base step of the method (`DEFAULT_TIME_STEP` of the Python engine) times `config.stepMultiplier` (`get_calc_step`). */
+    getCalcStep(): number {
+        return (DEFAULT_TIME_STEP[this.method] ?? DEFAULT_TIME_STEP[IntegrationMethod.RK4]) * this.config.stepMultiplier;
+    }
+
+    /**
+     * The numbers of accepted and rejected steps of the last {@link fire}, as `[accepted, rejected]` (`get_step_stats`): a fixed-step
+     * method has no rejected steps. `[0, 0]` before the first call and after a call that failed before it integrated.
+     */
+    getStepStats(): [number, number] {
+        return [this._stepStats[0], this._stepStats[1]];
+    }
+
+    /** The steps of the last {@link fire} (`integration_step_count`): the accepted steps of an adaptive method, the steps of a fixed-step one. */
+    get integrationStepCount(): number {
+        return this._stepStats[0];
+    }
+
+    /**
+     * Finds the apex of the trajectory: the point where the vertical velocity changes sign (`find_apex`). The minimum velocity of
+     * the config does not apply to it, and the config is as it was afterwards.
+     *
+     * @param shot The shot; its barrel elevation must be above 0 (else an `InvalidArgumentError`)
+     * @returns The trajectory point at the apex, flagged `TrajFlag.APEX`
+     */
+    async findApex(shot: Shot): Promise<TrajectoryData> {
+        const engine = await WasmManager.init();
+        return TrajectoryData.fromWasmTrajectoryData(
+            engine.findApex(shot.toWasmShotProps(this.method, this.config))
+        );
+    }
+
+    /**
+     * Finds the maximum range along the look angle of the shot, and the launch angle that reaches it (`find_max_range`, a
+     * golden-section search).
+     *
+     * @param shot The shot
+     * @param angleBracketDeg The launch angles, in degrees, to search in (default `[0, 90]`)
+     * @returns The maximum slant range and the launch angle
+     */
+    async findMaxRange(
+        shot: Shot,
+        angleBracketDeg: readonly [number, number] = [0, 90]
+    ): Promise<[Distance, Angular]> {
+        const engine = await WasmManager.init();
+        const { max_range_ft, angle_at_max_rad } = engine.findMaxRange(
+            shot.toWasmShotProps(this.method, this.config),
+            angleBracketDeg[0],
+            angleBracketDeg[1]
+        );
+        return [UNew.Foot(max_range_ft), UNew.Radian(angle_at_max_rad)];
+    }
+
+    /**
+     * Integrates until the raw step reaches `targetValue` of `key` and returns that step and its full record
+     * (`integrate_raw_at`).
+     *
+     * @param shot The shot
+     * @param key What to integrate to: the attribute names of Python's `BaseTrajData` (`"time"`, `"mach"`, `"position.x"`,
+     *      `"position.y"`, `"position.z"`, `"velocity.x"`, `"velocity.y"`, `"velocity.z"`), or a {@link BaseTrajDataInterpKey}.
+     *      Any other name is an `InvalidArgumentError` ("Cannot interpolate on '...'"; an `AttributeError` in Python).
+     * @param targetValue The value of the key, in feet, seconds, feet per second (a Mach number for `"mach"`)
+     * @returns The raw step (`time`, `position`, `velocity`, `mach`) and the full trajectory record at it
+     * @throws InterceptionError when the trajectory ends before it reaches the value (with the last valid point)
+     */
+    async integrateRawAt(
+        shot: Shot,
+        key: string | BaseTrajDataInterpKey,
+        targetValue: number
+    ): Promise<[BaseTrajData, TrajectoryData]> {
+        let k: BaseTrajDataInterpKey;
+        if (typeof key === "string") {
+            if (!Object.prototype.hasOwnProperty.call(BASE_TRAJ_KEYS, key)) {
+                throw new InvalidArgumentError(`Cannot interpolate on '${key}'`);
+            }
+            k = BASE_TRAJ_KEYS[key];
+        } else {
+            k = key;
+        }
+        const engine = await WasmManager.init();
+        const { raw_data, full_data } = engine.integrateRawAt(
+            shot.toWasmShotProps(this.method, this.config),
+            k,
+            targetValue
+        );
+        return [raw_data, TrajectoryData.fromWasmTrajectoryData(full_data)];
+    }
+
+    /**
+     * The total barrel elevation (look angle included) that hits the sight line at `targetDistance`: Newton's method, Ridder's as
+     * the fallback (`zero_angle`). {@link barrelElevationForTarget} is this relative to the look angle.
+     *
+     * @param shot The shot
+     * @param targetDistance The slant distance to the target (number in default units or Distance)
+     */
+    async zeroAngle(shot: Shot, targetDistance: number | Distance): Promise<Angular> {
+        const distance = unitTypeCoerce(targetDistance, Distance, preferredUnits.distance);
+        const engine = await WasmManager.init();
+        return UNew.Radian(
+            engine.findZeroAngle(shot.toWasmShotProps(this.method, this.config), distance.foot)
+        );
+    }
+
+    /**
+     * {@link zeroAngle} and the trajectory point of the successful iteration (`zero_point`): the terminal `RANGE` point, without a
+     * final integration. {@link aim} is this relative to the look angle and the weapon zero.
+     *
+     * @throws SolverRuntimeError when a fast path of the zero search evaluated no point
+     */
+    async zeroPoint(shot: Shot, targetDistance: number | Distance): Promise<[Angular, TrajectoryData]> {
+        const distance = unitTypeCoerce(targetDistance, Distance, preferredUnits.distance);
+        const engine = await WasmManager.init();
+        return this.zeroPointResult(
+            engine.findZeroPoint(shot.toWasmShotProps(this.method, this.config), distance.foot)
+        );
+    }
+
+    /**
+     * The total barrel elevation that hits the sight line at `targetDistance` by Ridder's method only (`find_zero_angle`).
+     *
+     * @param shot The shot
+     * @param targetDistance The slant distance to the target
+     * @param lofted `true` for the higher arc that reaches the target (between the elevation of maximum range and 89.9
+     *      degrees), `false` (default) for the lower one
+     */
+    async findZeroAngle(
+        shot: Shot,
+        targetDistance: number | Distance,
+        lofted: boolean = false
+    ): Promise<Angular> {
+        const distance = unitTypeCoerce(targetDistance, Distance, preferredUnits.distance);
+        const engine = await WasmManager.init();
+        return UNew.Radian(
+            engine.findZeroAngleRidder(
+                shot.toWasmShotProps(this.method, this.config),
+                distance.foot,
+                lofted
+            )
+        );
+    }
+
+    /**
+     * {@link findZeroAngle} and the terminal `RANGE` point of its successful iteration (`find_zero_point`).
+     *
+     * @throws SolverRuntimeError when a fast path of the zero search evaluated no point
+     */
+    async findZeroPoint(
+        shot: Shot,
+        targetDistance: number | Distance,
+        lofted: boolean = false
+    ): Promise<[Angular, TrajectoryData]> {
+        const distance = unitTypeCoerce(targetDistance, Distance, preferredUnits.distance);
+        const engine = await WasmManager.init();
+        return this.zeroPointResult(
+            engine.findZeroPointRidder(
+                shot.toWasmShotProps(this.method, this.config),
+                distance.foot,
+                lofted
+            )
+        );
+    }
+
+    private zeroPointResult(result: ZeroPointResult): [Angular, TrajectoryData] {
+        if (!result.has_point) {
+            throw new SolverRuntimeError("Zero-angle fast path did not evaluate a trajectory point");
+        }
+        return [UNew.Radian(result.angle_rad), TrajectoryData.fromWasmTrajectoryData(result.point)];
+    }
+
+    // endregion
+
     /**
      * Fires a shot and calculates the complete trajectory.
      *
@@ -306,7 +551,11 @@ class Calculator {
 
         // Calculate trajectory
         const wasmShot = shot.toWasmShotProps(this.method, this.config);
+        this._stepStats = [0, 0]; // a call that fails before it integrates reports 0
         const hit_out: HitOutput = engine.integrate(wasmShot, request);
+        this._stepStats = hit_out.step_stats
+            ? [hit_out.step_stats.accepted, hit_out.step_stats.rejected]
+            : [hit_out.integration_step_count ?? 0, 0];
 
         return HitResult.fromWasmHitOutput(shot, hit_out, raiseRangeError, filterFlags, wasmShot);
     }
