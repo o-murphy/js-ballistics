@@ -8,6 +8,8 @@
  */
 
 import * as Exceptions from "../exceptions";
+import { UNew } from "../unit";
+import type { _BaseTrajData, _TrajectoryData } from "./types";
 
 /** Exports of the module (a reactor, built by bclibc's `make wasm`). */
 export interface BclibcExports {
@@ -362,60 +364,168 @@ export function verifyAbi(ex: BclibcExports): Layout {
 }
 
 /**
- * The error a call returned, converted to the JavaScript error exposed by this package: the class of the error is made
- * with the message (the same construction it had), the fields of the C++ exception are set on it.
+ * Drops the kind prefix the C++ core puts on some messages ("Value error (X)." gives "X."): the rule of bclibc_ffi.h
+ * ("Error messages are verbatim", the `strip_core_decoration` of the Python wrappers). The exact prefix, and the LAST ")"
+ * of the message (the text after it is kept), when that ")" is strictly after the prefix; anything else is unchanged.
  */
-export function errorFromStatus(view: DataView, errPtr: number, layout: Layout): Error {
-    const e = layout.error;
-    const code = view.getInt32(errPtr + e.code, true);
-    const bytes = new Uint8Array(view.buffer, errPtr + e.message, 512);
-    const end = bytes.indexOf(0);
-    const message = utf8.decode(end < 0 ? bytes : bytes.subarray(0, end));
+export function stripCoreDecoration(message: string): string {
+    for (const prefix of ["Value error (", "Runtime error ("]) {
+        if (message.startsWith(prefix)) {
+            const close = message.lastIndexOf(")");
+            if (close > prefix.length) return message.slice(prefix.length, close) + message.slice(close + 1);
+        }
+    }
+    return message;
+}
 
-    // The classes take other arguments than a message; they were always made with one, and given their fields after.
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const make = (Class: new (...args: any[]) => Error, name: string, fields: Record<string, unknown> = {}): Error => {
-        const error = new Class(message);
-        Object.setPrototypeOf(error, Class.prototype);
-        error.name = name;
-        Object.assign(error, fields);
+/** The most an int32 parameter takes: an index past it is clamped (it must not wrap around to a valid one). */
+export const INT32_MAX = 2 ** 31 - 1;
+
+/**
+ * An index for an int32 parameter of the library, clamped to +-INT32_MAX (2**32 would be 0 modulo 2**32: a wrap-around
+ * would read step 0; INT32_MIN is a value of its own for the library). The library normalises a negative index once.
+ * Not an integer (NaN, 1.5) is a TypeError, as Python's `operator.index`; +-Infinity are clamped like any huge index.
+ */
+export function clampIndex(index: number): number {
+    if (typeof index !== "number" || Number.isNaN(index) || (Number.isFinite(index) && !Number.isInteger(index))) {
+        throw new TypeError(`an index must be an integer, got ${String(index)}`);
+    }
+    if (index === Infinity) return INT32_MAX;
+    if (index === -Infinity) return -INT32_MAX;
+    return index < -INT32_MAX ? -INT32_MAX : Math.min(index, INT32_MAX);
+}
+
+/** A value for an int32 parameter that is an enum or a count: it must fit, it is never wrapped (RangeError). */
+export function toInt32(name: string, value: number): number {
+    if (!Number.isInteger(value) || value < -(2 ** 31) || value > INT32_MAX) {
+        throw new RangeError(`${name} ${String(value)} does not fit in a C int32`);
+    }
+    return value;
+}
+
+type TrajectoryDataFactory = (raw: Record<string, unknown>) => unknown;
+let trajectoryDataFactory: TrajectoryDataFactory | undefined;
+
+/**
+ * `src/trajectory_data.ts` registers how a record of the module becomes a `TrajectoryData` (it imports this module's
+ * package, so this module cannot import it back): the last valid point of an `InterceptionError` is made with it.
+ */
+export function registerTrajectoryDataFactory(factory: TrajectoryDataFactory): void {
+    trajectoryDataFactory = factory;
+}
+
+/** Reads a `BCLIBCFFI_TrajectoryData` at `at` as the plain object of `_TrajectoryData`. */
+export function readTrajRecord(view: DataView, at: number, layout: Layout): _TrajectoryData {
+    const t = layout.traj;
+    return {
+        time: view.getFloat64(at + t.time, true),
+        distance_ft: view.getFloat64(at + t.distance_ft, true),
+        velocity_fps: view.getFloat64(at + t.velocity_fps, true),
+        mach: view.getFloat64(at + t.mach, true),
+        height_ft: view.getFloat64(at + t.height_ft, true),
+        slant_height_ft: view.getFloat64(at + t.slant_height_ft, true),
+        drop_angle_rad: view.getFloat64(at + t.drop_angle_rad, true),
+        windage_ft: view.getFloat64(at + t.windage_ft, true),
+        windage_angle_rad: view.getFloat64(at + t.windage_angle_rad, true),
+        slant_distance_ft: view.getFloat64(at + t.slant_distance_ft, true),
+        angle_rad: view.getFloat64(at + t.angle_rad, true),
+        density_ratio: view.getFloat64(at + t.density_ratio, true),
+        drag: view.getFloat64(at + t.drag, true),
+        energy_ft_lb: view.getFloat64(at + t.energy_ft_lb, true),
+        ogw_lb: view.getFloat64(at + t.ogw_lb, true),
+        flag: view.getInt32(at + t.flag, true) as _TrajectoryData["flag"],
+    };
+}
+
+/** Reads a `BCLIBCFFI_BaseTrajData` at `at` as the plain object of `_BaseTrajData`. */
+export function readBaseTrajRecord(view: DataView, at: number, layout: Layout): _BaseTrajData {
+    const b = layout.baseTraj;
+    const px = view.getFloat64(at + b.px, true);
+    const py = view.getFloat64(at + b.py, true);
+    const pz = view.getFloat64(at + b.pz, true);
+    const vx = view.getFloat64(at + b.vx, true);
+    const vy = view.getFloat64(at + b.vy, true);
+    const vz = view.getFloat64(at + b.vz, true);
+    return {
+        time: view.getFloat64(at + b.time, true),
+        px,
+        py,
+        pz,
+        vx,
+        vy,
+        vz,
+        mach: view.getFloat64(at + b.mach, true),
+        position: { x: px, y: py, z: pz },
+        velocity: { x: vx, y: vy, z: vz },
+    };
+}
+
+export interface ErrorOptions {
+    /**
+     * Strip the core's kind prefix from the message: only for the calls of the `BCLIBCFFI_engine_*` operations, as the
+     * Python wrappers do (the sequence, interpolation and set-up calls pass the message through unchanged).
+     */
+    strip?: boolean;
+    /** The status the call returned (the same value as `err->code`): used when the struct says otherwise. */
+    status?: number;
+}
+
+/**
+ * The error a call returned, converted to the JavaScript error exposed by this package. The text is the library's, byte
+ * for byte (stripped of the core's kind prefix when `strip`); the classes that rebuild a message from their fields
+ * (`OutOfRangeError`, `ZeroFindingError`) are built as the Python ones are, with the library's text as their note / reason.
+ * A status this table does not know (the reserved 5, a code a newer minor adds) is a plain `Error`, never success.
+ */
+export function errorFromStatus(view: DataView, errPtr: number, layout: Layout, options: ErrorOptions = {}): Error {
+    const e = layout.error;
+    const code = options.status ?? view.getInt32(errPtr + e.code, true);
+    const bytes = new Uint8Array(view.buffer, view.byteOffset + errPtr + e.message, 512);
+    const end = bytes.indexOf(0);
+    const raw = utf8.decode(end < 0 ? bytes : bytes.subarray(0, end));
+    const message = options.strip ? stripCoreDecoration(raw) : raw;
+    const f64 = (offset: number) => view.getFloat64(errPtr + offset, true);
+
+    // The fields of the C++ exception are set on the error (under the names this package always gave them).
+    const fields = (error: Error, extra: Record<string, unknown>): Error => {
+        Object.assign(error, extra);
         return error;
     };
 
     switch (code) {
-        case Status.OUT_OF_RANGE:
-            return make(Exceptions.OutOfRangeError, "OutOfRangeError", {
-                requestedDistanceFt: view.getFloat64(errPtr + e.f64_0, true),
-                maxRangeFt: view.getFloat64(errPtr + e.f64_1, true),
-                lookAngleRad: view.getFloat64(errPtr + e.f64_2, true),
-            });
-        case Status.ZERO_FINDING:
-            return make(Exceptions.ZeroFindingError, "ZeroFindingError", {
-                zeroFindingError: view.getFloat64(errPtr + e.f64_0, true),
-                iterationsCount: view.getInt32(errPtr + e.i32_0, true),
-                lastBarrelElevationRad: view.getFloat64(errPtr + e.f64_1, true),
-            });
-        case Status.INTERCEPTION:
-            return make(Exceptions.InterceptionError, "InterceptionError");
+        case Status.OUT_OF_RANGE: {
+            const requested = f64(e.f64_0);
+            const maxRange = f64(e.f64_1);
+            const lookAngle = f64(e.f64_2);
+            return fields(
+                new Exceptions.OutOfRangeError(UNew.Foot(requested), UNew.Foot(maxRange), UNew.Radian(lookAngle), message),
+                { requestedDistanceFt: requested, maxRangeFt: maxRange, lookAngleRad: lookAngle }
+            );
+        }
+        case Status.ZERO_FINDING: {
+            const last = f64(e.f64_1);
+            return fields(
+                new Exceptions.ZeroFindingError(f64(e.f64_0), view.getInt32(errPtr + e.i32_0, true), UNew.Radian(last), message),
+                { lastBarrelElevationRad: last }
+            );
+        }
+        case Status.INTERCEPTION: {
+            const raw_data = readBaseTrajRecord(view, errPtr + e.raw_data, layout);
+            const full_data = readTrajRecord(view, errPtr + e.full_data, layout);
+            const full = trajectoryDataFactory ? trajectoryDataFactory(full_data as never) : full_data;
+            return new Exceptions.InterceptionError(message, [raw_data, full] as never);
+        }
         case Status.SOLVER_RUNTIME:
-            return make(Exceptions.SolverRuntimeError, "SolverRuntimeError");
+            return new Exceptions.SolverRuntimeError(message);
         case Status.DOMAIN:
-            return make(Exceptions.DomainError, "DomainError", {
-                lhs: view.getFloat64(errPtr + e.f64_0, true),
-                rhs: view.getFloat64(errPtr + e.f64_1, true),
-            });
+            return new Exceptions.DomainError(message, f64(e.f64_0), f64(e.f64_1));
         case Status.INVALID_ARGUMENT:
-            return make(Exceptions.InvalidArgumentError, "InvalidArgumentError");
+            return new Exceptions.InvalidArgumentError(message);
         case Status.OUT_OF_BOUNDS:
-            return make(Exceptions.OutOfBoundsError, "OutOfBoundsError", {
-                requestedValue: view.getFloat64(errPtr + e.f64_0, true),
-                minimumValue: view.getFloat64(errPtr + e.f64_1, true),
-                maximumValue: view.getFloat64(errPtr + e.f64_2, true),
-            });
+            return new Exceptions.OutOfBoundsError(message, f64(e.f64_0), f64(e.f64_1), f64(e.f64_2));
         case Status.LOGIC:
-            return make(Exceptions.BclibcError, "BclibcError", { kind: "logic", code });
+            return new Exceptions.BclibcError(message, "logic", code);
         case Status.RUNTIME:
-            return make(Exceptions.BclibcError, "BclibcError", { kind: "runtime", code });
+            return new Exceptions.BclibcError(message, "runtime", code);
         default:
             return new Error(message);
     }
