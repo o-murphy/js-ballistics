@@ -3,10 +3,11 @@
  * of the arguments into the module's memory, the calls, and the results read back.
  */
 
-import { Arena, BclibcExports, decodeBase64, errorFromStatus, Layout, Memory, Status, verifyAbi } from "./abi";
+import { BclibcExports, decodeBase64, toInt32 } from "./abi";
+import { ALLOWED_ZERO_ERROR_FEET, APEX_IS_MAX_RANGE_RADIANS, withEngine } from "./engine";
+import { Runtime } from "./runtime";
 import type {
     _BaseTrajData,
-    _Config,
     _HitOutput,
     _Interception,
     _MaxRangeResult,
@@ -17,220 +18,75 @@ import type {
     MainModule,
 } from "./types";
 
-const APEX_IS_MAX_RANGE_RADIANS = 0.0003;
-const ALLOWED_ZERO_ERROR_FEET = 1e-2;
-
 /** The module of bclibc, instantiated: no imports, its own memory. */
 export async function instantiate(base64: string): Promise<MainModule> {
     const bytes = decodeBase64(base64);
     const { instance } = await WebAssembly.instantiate(bytes as BufferSource, {});
     const ex = instance.exports as unknown as BclibcExports;
     ex._initialize?.(); // a reactor: the static initializers run here, once
-    return new Bclibc(ex).module();
+    return new Bclibc(new Runtime(ex)).module();
 }
 
+/**
+ * The functions of the module that take a shot (`MainModule`): each one runs on an engine of its own, made for the call and
+ * closed after it (`withEngine`), so no state of one call is seen by the next.
+ */
 class Bclibc {
-    private readonly memory: Memory;
-    private readonly L: Layout;
+    private readonly ex: BclibcExports;
 
-    constructor(private readonly ex: BclibcExports) {
-        this.memory = new Memory(ex);
-        this.L = this.readLayout();
+    constructor(private readonly rt: Runtime) {
+        this.ex = rt.ex;
     }
 
-    /** Version rule and layout rule of the C ABI v3, before anything else is called (throws `AbiMismatchError`). */
-    private readLayout(): Layout {
-        return verifyAbi(this.ex);
-    }
+    private findApex = (shot: _ShotPropsInput): _TrajectoryData =>
+        withEngine(this.rt, (engine) => engine.findApex(shot));
 
-    // --- writing -----------------------------------------------------------------------------------------------
+    private findMaxRange = (shot: _ShotPropsInput, lowAngleDeg: number, highAngleDeg: number): _MaxRangeResult =>
+        withEngine(this.rt, (engine) => engine.findMaxRange(shot, lowAngleDeg, highAngleDeg));
 
-    private writeConfig(view: DataView, at: number, config: _Config): void {
-        const c = this.L.config;
-        view.setFloat64(at + c.cStepMultiplier, config.stepMultiplier, true);
-        view.setFloat64(at + c.cZeroFindingAccuracy, config.zeroFindingAccuracy, true);
-        view.setFloat64(at + c.cMinimumVelocity, config.minimumVelocity, true);
-        view.setFloat64(at + c.cMaximumDrop, config.maximumDrop, true);
-        view.setInt32(at + c.cMaxIterations, config.maxIterations, true);
-        view.setFloat64(at + c.cGravityConstant, config.gravityConstant, true);
-        view.setFloat64(at + c.cMinimumAltitude, config.minimumAltitude, true);
-    }
+    private findZeroAngle = (shot: _ShotPropsInput, distanceFt: number): number =>
+        withEngine(this.rt, (engine) => engine.findZeroAngle(shot, distanceFt));
 
-    /**
-     * A `BCLIBCFFI_Shot` (the shot in natural units). In ABI v3 the shot carries no config and no method (engine state:
-     * `BCLIBCFFI_engine_set_config` / `engine_set_method`), and has `calc_step` (NaN: the method default).
-     */
-    private writeShot(arena: Arena, props: _ShotPropsInput): number {
-        const L = this.L;
-        const table = Array.isArray(props.drag_table) ? props.drag_table : [];
-        const winds = Array.isArray(props.winds) ? props.winds : [];
-        const ptr = arena.alloc(L.shot.size);
-        const mach = arena.alloc(table.length * 8);
-        const cd = arena.alloc(table.length * 8);
-        const windsPtr = arena.alloc(winds.length * L.wind.size);
-        const v = arena.view(); // after the allocations: they may have grown the memory
+    private findZeroPoint = (shot: _ShotPropsInput, distanceFt: number): _ZeroPointResult =>
+        withEngine(this.rt, (engine) => engine.findZeroPoint(shot, distanceFt));
 
-        table.forEach((p, i) => {
-            v.setFloat64(mach + i * 8, p.Mach, true);
-            v.setFloat64(cd + i * 8, p.CD, true);
-        });
-        winds.forEach((w, i) => {
-            const at = windsPtr + i * L.wind.size;
-            v.setFloat64(at + L.wind.velocity_fps, w.velocity_fps, true);
-            v.setFloat64(at + L.wind.direction_from_rad, w.direction_from_rad, true);
-            v.setFloat64(at + L.wind.until_distance_ft, w.until_distance_ft, true);
-            v.setFloat64(at + L.wind.max_distance_ft, w.MAX_DISTANCE_FEET, true);
+    private integrate = (shot: _ShotPropsInput, request: _TrajectoryRequest): _HitOutput =>
+        withEngine(this.rt, (engine) => engine.integrate(shot, request));
+
+    private integrateRawAt = (shot: _ShotPropsInput, key: _BaseTrajDataInterpKeyValue, targetValue: number): _Interception =>
+        withEngine(this.rt, (engine) => engine.integrateAt(shot, key, targetValue));
+
+    private trajectoryDataFromStep = (shot: _ShotPropsInput, step: _BaseTrajData, flag: number): _TrajectoryData =>
+        withEngine(this.rt, (engine) => engine.trajectoryDataFromBase(shot, step, flag));
+
+    /** The step where `key` reaches `value` in `steps` (a copy the caller holds): the span form of the sequence call. */
+    private denseGetAt = (steps: _BaseTrajData[], key: number, value: number, startFromTime: number): _BaseTrajData =>
+        this.rt.memory.withArena((arena) => {
+            const { ex, L } = this.rt;
+            const stepsPtr = this.rt.writeSteps(arena, steps);
+            const out = arena.alloc(L.baseTraj.size);
+            const err = arena.alloc(L.error.size);
+            this.rt.check(
+                arena,
+                err,
+                ex.BCLIBCFFI_traj_get_at(stepsPtr, steps.length, toInt32("key", key), value, startFromTime, out, err)
+            );
+            return this.rt.readBaseTraj(arena.view(), out);
         });
 
-        const s = L.shot;
-        const doubles: [number, number][] = [
-            [s.bc, props.bc],
-            [s.weight_grain, props.weight_grain],
-            [s.diameter_inch, props.diameter_inch],
-            [s.length_inch, props.length_inch],
-            [s.muzzle_velocity_fps, props.muzzle_velocity_fps],
-            [s.sight_height_ft, props.sight_height_ft],
-            [s.twist_inch, props.twist_inch],
-            [s.temp_c, props.temp_c],
-            [s.pressure_hpa, props.pressure_hpa],
-            [s.altitude_ft, props.altitude_ft],
-            [s.humidity, props.humidity],
-            [s.look_angle_rad, props.look_angle_rad],
-            [s.barrel_elevation_rad, props.barrel_elevation_rad],
-            [s.barrel_azimuth_rad, props.barrel_azimuth_rad],
-            [s.cant_angle_rad, props.cant_angle_rad],
-            [s.latitude_deg, props.latitude_deg],
-            [s.azimuth_deg, props.azimuth_deg],
-        ];
-        for (const [offset, value] of doubles) v.setFloat64(ptr + offset, value, true);
-        v.setUint32(ptr + s.mach_data, mach, true); // pointers are 4 bytes in wasm32
-        v.setUint32(ptr + s.cd_data, cd, true);
-        v.setInt32(ptr + s.drag_table_size, table.length, true);
-        v.setUint32(ptr + s.winds, windsPtr, true);
-        v.setInt32(ptr + s.wind_count, winds.length, true);
-        v.setFloat64(ptr + s.calc_step, Number.NaN, true); // <= 0 or NaN: the method default times cStepMultiplier
-        return ptr;
-    }
-
-    private writeTraj(v: DataView, at: number, d: _TrajectoryData): void {
-        const t = this.L.traj;
-        v.setFloat64(at + t.time, d.time, true);
-        v.setFloat64(at + t.distance_ft, d.distance_ft, true);
-        v.setFloat64(at + t.velocity_fps, d.velocity_fps, true);
-        v.setFloat64(at + t.mach, d.mach, true);
-        v.setFloat64(at + t.height_ft, d.height_ft, true);
-        v.setFloat64(at + t.slant_height_ft, d.slant_height_ft, true);
-        v.setFloat64(at + t.drop_angle_rad, d.drop_angle_rad, true);
-        v.setFloat64(at + t.windage_ft, d.windage_ft, true);
-        v.setFloat64(at + t.windage_angle_rad, d.windage_angle_rad, true);
-        v.setFloat64(at + t.slant_distance_ft, d.slant_distance_ft, true);
-        v.setFloat64(at + t.angle_rad, d.angle_rad, true);
-        v.setFloat64(at + t.density_ratio, d.density_ratio, true);
-        v.setFloat64(at + t.drag, d.drag, true);
-        v.setFloat64(at + t.energy_ft_lb, d.energy_ft_lb, true);
-        v.setFloat64(at + t.ogw_lb, d.ogw_lb, true);
-        v.setInt32(at + t.flag, d.flag, true);
-    }
-
-    // --- reading -----------------------------------------------------------------------------------------------
-
-    private readTraj(v: DataView, at: number): _TrajectoryData {
-        const t = this.L.traj;
-        return {
-            time: v.getFloat64(at + t.time, true),
-            distance_ft: v.getFloat64(at + t.distance_ft, true),
-            velocity_fps: v.getFloat64(at + t.velocity_fps, true),
-            mach: v.getFloat64(at + t.mach, true),
-            height_ft: v.getFloat64(at + t.height_ft, true),
-            slant_height_ft: v.getFloat64(at + t.slant_height_ft, true),
-            drop_angle_rad: v.getFloat64(at + t.drop_angle_rad, true),
-            windage_ft: v.getFloat64(at + t.windage_ft, true),
-            windage_angle_rad: v.getFloat64(at + t.windage_angle_rad, true),
-            slant_distance_ft: v.getFloat64(at + t.slant_distance_ft, true),
-            angle_rad: v.getFloat64(at + t.angle_rad, true),
-            density_ratio: v.getFloat64(at + t.density_ratio, true),
-            drag: v.getFloat64(at + t.drag, true),
-            energy_ft_lb: v.getFloat64(at + t.energy_ft_lb, true),
-            ogw_lb: v.getFloat64(at + t.ogw_lb, true),
-            flag: v.getInt32(at + t.flag, true) as _TrajectoryData["flag"],
-        };
-    }
-
-    private writeBaseTraj(v: DataView, at: number, d: _BaseTrajData): void {
-        const b = this.L.baseTraj;
-        v.setFloat64(at + b.time, d.time, true);
-        v.setFloat64(at + b.px, d.px, true);
-        v.setFloat64(at + b.py, d.py, true);
-        v.setFloat64(at + b.pz, d.pz, true);
-        v.setFloat64(at + b.vx, d.vx, true);
-        v.setFloat64(at + b.vy, d.vy, true);
-        v.setFloat64(at + b.vz, d.vz, true);
-        v.setFloat64(at + b.mach, d.mach, true);
-    }
-
-    /** The steps as an array in the arena (0, a null pointer, for none: the library answers an empty stream itself). */
-    private writeSteps(arena: Arena, steps: _BaseTrajData[]): number {
-        const ptr = arena.alloc(steps.length * this.L.baseTraj.size);
-        const v = arena.view(); // after the allocation: it may have grown the memory
-        steps.forEach((step, i) => this.writeBaseTraj(v, ptr + i * this.L.baseTraj.size, step));
-        return ptr;
-    }
-
-    private readBaseTraj(v: DataView, at: number): _BaseTrajData {
-        const b = this.L.baseTraj;
-        const px = v.getFloat64(at + b.px, true);
-        const py = v.getFloat64(at + b.py, true);
-        const pz = v.getFloat64(at + b.pz, true);
-        const vx = v.getFloat64(at + b.vx, true);
-        const vy = v.getFloat64(at + b.vy, true);
-        const vz = v.getFloat64(at + b.vz, true);
-        return {
-            time: v.getFloat64(at + b.time, true),
-            px,
-            py,
-            pz,
-            vx,
-            vy,
-            vz,
-            mach: v.getFloat64(at + b.mach, true),
-            position: { x: px, y: py, z: pz },
-            velocity: { x: vx, y: vy, z: vz },
-        };
-    }
-
-    // --- calls -------------------------------------------------------------------------------------------------
-
-    /** Calls `fn(...args, err)` (the last argument of every call that can fail) and throws what it returned. */
-    private check(arena: Arena, errPtr: number, status: number): void {
-        if (status !== Status.OK) throw errorFromStatus(arena.view(), errPtr, this.L);
-    }
-
-    // The stateless `BCLIBCFFI_*_shot` / `integrate_dense_shot` / `dense_get_at*` / `free_*trajectory` calls of the
-    // previous ABI do not exist in v3: the engine (`engine_create`, `engine_set_shot`, `engine_integrate`, ...) and
-    // the trajectory sequence (`traj_seq_*`) replace them. Until the engine layer is ported they fail loudly.
-    private static removed(name: string): never {
-        throw new Error(
-            `bclibc: ${name} is not available yet: the C ABI v3 has no stateless shot calls, ` +
-                "the engine / trajectory sequence layer is not ported"
-        );
-    }
-
-    private findApex = (_shot: _ShotPropsInput): _TrajectoryData => Bclibc.removed("findApex");
-    private findMaxRange = (_shot: _ShotPropsInput, _low: number, _high: number): _MaxRangeResult =>
-        Bclibc.removed("findMaxRange");
-    private findZeroAngle = (_shot: _ShotPropsInput, _distanceFt: number): number => Bclibc.removed("findZeroAngle");
-    private findZeroPoint = (_shot: _ShotPropsInput, _distanceFt: number): _ZeroPointResult =>
-        Bclibc.removed("findZeroPoint");
-    private integrate = (_shot: _ShotPropsInput, _request: _TrajectoryRequest): _HitOutput =>
-        Bclibc.removed("integrate");
-    private integrateRawAt = (_shot: _ShotPropsInput, _key: _BaseTrajDataInterpKeyValue, _value: number): _Interception =>
-        Bclibc.removed("integrateRawAt");
-    private denseGetAt = (_steps: _BaseTrajData[], _key: number, _value: number, _from: number): _BaseTrajData =>
-        Bclibc.removed("denseGetAt");
-    private denseGetAtSlantHeight = (_steps: _BaseTrajData[], _look: number, _value: number): _BaseTrajData =>
-        Bclibc.removed("denseGetAtSlantHeight");
-    private trajectoryDataFromStep = (_shot: _ShotPropsInput, _step: _BaseTrajData, _flag: number): _TrajectoryData =>
-        Bclibc.removed("trajectoryDataFromStep");
+    private denseGetAtSlantHeight = (steps: _BaseTrajData[], lookAngleRad: number, value: number): _BaseTrajData =>
+        this.rt.memory.withArena((arena) => {
+            const { ex, L } = this.rt;
+            const stepsPtr = this.rt.writeSteps(arena, steps);
+            const out = arena.alloc(L.baseTraj.size);
+            const err = arena.alloc(L.error.size);
+            this.rt.check(
+                arena,
+                err,
+                ex.BCLIBCFFI_traj_get_at_slant_height(stepsPtr, steps.length, lookAngleRad, value, out, err)
+            );
+            return this.rt.readBaseTraj(arena.view(), out);
+        });
 
     private interpolateTrajectoryData = (
         key: number,
@@ -241,27 +97,27 @@ class Bclibc {
         flag: number,
         method: number
     ): _TrajectoryData =>
-        this.memory.withArena((arena) => {
-            const size = this.L.traj.size;
+        this.rt.memory.withArena((arena) => {
+            const size = this.rt.L.traj.size;
             const [a, b, c, out] = [arena.alloc(size), arena.alloc(size), arena.alloc(size), arena.alloc(size)];
-            const err = arena.alloc(this.L.error.size);
+            const err = arena.alloc(this.rt.L.error.size);
             const w = arena.view();
-            this.writeTraj(w, a, p0);
-            this.writeTraj(w, b, p1);
-            this.writeTraj(w, c, p2);
-            this.check(
+            this.rt.writeTraj(w, a, p0);
+            this.rt.writeTraj(w, b, p1);
+            this.rt.writeTraj(w, c, p2);
+            this.rt.check(
                 arena,
                 err,
                 this.ex.BCLIBCFFI_interpolate_trajectory_data(key, value, a, b, c, flag, method, out, err)
             );
-            return this.readTraj(arena.view(), out);
+            return this.rt.readTraj(arena.view(), out);
         });
 
     private interpolate2pt = (x: number, x0: number, y0: number, x1: number, y1: number): number =>
-        this.memory.withArena((arena) => {
+        this.rt.memory.withArena((arena) => {
             const out = arena.alloc(8);
-            const err = arena.alloc(this.L.error.size);
-            this.check(arena, err, this.ex.BCLIBCFFI_interpolate_2pt(x, x0, y0, x1, y1, out, err));
+            const err = arena.alloc(this.rt.L.error.size);
+            this.rt.check(arena, err, this.ex.BCLIBCFFI_interpolate_2pt(x, x0, y0, x1, y1, out, err));
             return arena.view().getFloat64(out, true);
         });
 

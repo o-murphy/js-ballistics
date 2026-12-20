@@ -6,7 +6,7 @@
 
 import { expect, test } from "@jest/globals";
 import { WasmManager } from "../src/_wasm";
-import { SolverRuntimeError } from "../src/exceptions";
+import { DomainError, InvalidArgumentError, SolverRuntimeError } from "../src/exceptions";
 import { describeWasm } from "./wasmAvailable";
 import { plainShot } from "./_rawShot";
 
@@ -21,13 +21,18 @@ describeWasm("Basic Exception Handling", () => {
         }
         expect(caught).toBeInstanceOf(Error);
         expect(caught).not.toBeInstanceOf(SolverRuntimeError);
-        expect((caught as Error).message).toContain("Zero division");
+        // ABI v3: a zero-width segment is a DOMAIN status whose text originates in the ABI (the v2 core said "Zero division")
+        expect(caught).toBeInstanceOf(DomainError);
+        expect((caught as Error).message).toBe("BCLIBCFFI_interpolate_2pt: zero division (x0 == x1)");
     });
 
     test("an invalid argument is a JavaScript Error too", async () => {
         const bclibc = await WasmManager.init();
-        expect(() => bclibc.findZeroAngle(plainShot({ drag_table: [{ Mach: 0, CD: 0.3 }] }), 300)).toThrow(
-            "PCHIP requires at least 2 points"
+        // ABI v3 checks the table in engine_set_shot, before the core's PCHIP builder (which said "PCHIP requires at least 2 points")
+        const oneRow = plainShot({ drag_table: [{ Mach: 0, CD: 0.3 }] });
+        expect(() => bclibc.findZeroAngle(oneRow, 300)).toThrow(InvalidArgumentError);
+        expect(() => bclibc.findZeroAngle(oneRow, 300)).toThrow(
+            "BCLIBCFFI_engine_set_shot: the drag table needs at least 2 points (drag_table_size < 2)"
         );
     });
 
