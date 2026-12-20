@@ -51,7 +51,7 @@ export default [
             "jest/no-jasmine-globals": "warn",
             "jest/expect-expect": [
                 "warn",
-                { assertFunctionNames: ["expect", "customAssertEqual"] },
+                { assertFunctionNames: ["expect", "customAssertEqual", "expectApprox", "expectEventsClose", "assertLimitsStopShot"] },
             ],
         },
         languageOptions: {

@@ -105,7 +105,7 @@ class Shot {
      *
      * @param options - The parameters for initializing the shot data
      * @param options.ammo - The ammunition used for the shot
-     * @param options.weapon - The weapon used for the shot
+     * @param options.weapon - The weapon used for the shot (default: a default `Weapon`)
      * @param options.atmo - Atmospheric conditions affecting the shot (defaults to ICAO standard)
      * @param options.winds - List of wind conditions affecting the shot
      * @param options.lookAngle - Angle of sight line relative to horizontal.
@@ -143,7 +143,7 @@ class Shot {
     }: {
         ammo: Ammo;
         atmo?: Atmo;
-        weapon: Weapon;
+        weapon?: Weapon;
         winds?: Wind[];
         lookAngle?: number | Angular;
         relativeAngle?: number | Angular;
@@ -156,7 +156,7 @@ class Shot {
         this.lookAngle = unitTypeCoerce(lookAngle ?? 0, Angular, preferredUnits.angular);
         this.relativeAngle = unitTypeCoerce(relativeAngle ?? 0, Angular, preferredUnits.angular);
         this.cantAngle = unitTypeCoerce(cantAngle ?? 0, Angular, preferredUnits.angular);
-        this.weapon = weapon;
+        this.weapon = weapon ?? new Weapon();
         this.ammo = ammo;
         this.atmo = atmo ?? Atmo.icao();
         this.winds = winds;

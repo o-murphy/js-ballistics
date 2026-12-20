@@ -23,14 +23,36 @@ and this project adheres to
 - `HitOutput.integration_step_count`: the steps of the integration, for every method (`step_stats` is still only for the adaptive ones).
 - Tests: the engine API, the tolerances and the config validation of the Python spec (`__tests__/engine-api.test.ts`,
   `engine-config.test.ts`) and the trajectory-filter / flag tests of `test_trajectory.py` and `test_incomplete_shots.py`
-  (`trajectory-filter.test.ts`), each on all six integration methods.
+  (`trajectory-filter.test.ts`), each on all six integration methods. Then the rest of the spec of py_ballisticcalc master that has a js
+  counterpart: the exact cant model, the close-target, downhill, edge-case and config-restore zeros, the false root of a lofted zero,
+  the maximum range without a crossing and the order of the limits, `integrate_raw_at`, the time rows, the accuracy of the adaptive
+  methods, the vacuum, the engine API conformance and error messages, the limits of the trajectory and the aim over 3 km, the
+  boundaries of the conditions and the drag tables (`cant`, `zero-*`, `false-root`, `max-range-limits`, `integrate-raw-at`,
+  `time-rows`, `adaptive-methods`, `vacuum`, `engine-conformance`, `computer-limits`, `extremes`).
+- The `RA4` drag table (`DragTables.RA4`), which py_ballisticcalc has and the js lacked.
+- `Shot.pitchForElevation(elevation)` and `Shot.checkCant()` (`_pitch_for_elevation` / `_check_cant`).
 
 ### Changed
+- **The exact cant model** (as py_ballisticcalc master and bclibc): the barrel is pitched by `weapon.zeroElevation + relativeAngle` in the
+  sight plane, which is rotated about the line of sight by the cant, so `Shot.barrelElevation` / `barrelAzimuth` are the exact elevation and
+  azimuth of that direction (they were `look + cos(cant) * pitch` and `sin(cant) * pitch`; the same without a cant, bit for bit). The setter
+  `barrelElevation = ...` is its inverse and throws an `InvalidArgumentError` ("... is not reachable with this cant and look angle") for an
+  elevation the cant makes unreachable (`|elevation| > asin(hypot(sin L, cos L cos c))`). `Calculator.setWeaponZero` stores the pitch whose
+  elevation the solver found (it used the elevation as the pitch), and `aim` returns the matching hold; both throw for a cant of 90 degrees.
+- `cGravityImperial` is `9.80665 / 0.3048` (32.17404855643044) and `cDensityImperialToMetric` `0.45359237 / 0.3048 ** 3`, as in
+  py_ballisticcalc (they were 32.17405 and 16.0185): every result of the default config moves by about 1.5e-8 relative.
+- `new Shot({ ammo })` has a default `Weapon`, as in Python; `Weapon.sightHeight` and `twist` can be assigned.
 - A tolerance that is not valid is an `InvalidArgumentError` with the message of py_ballisticcalc (`relative_tolerance must be finite and
   positive`, `absolute_tolerance must be finite and non-negative`), raised when the `Calculator` of an adaptive method is made, in the setters
   and at every operation. It used to be the library's text ("Dormand-Prince relative tolerance must be ..."), at the first call only. The
   gravity and the time-step checks are as before (`gravity_constant must be negative and finite ...`,
   `DEFAULT_TIME_STEP (times cStepMultiplier) must be positive, got ...`).
+
+### Fixed
+- `Atmo.calculateAirDensity` with a pressure of 0 (a vacuum) was NaN (it divided by the pressure): it is 0, so `new Atmo({ pressure: 0 })`
+  and `UNew.hPa(0)` are the same vacuum as `Vacuum`.
+- `new Wind({ maxDistanceFeet })` changed the default `untilDistance` of every wind made after it (it assigned the static
+  `Wind.MAX_DISTANCE_FEET`); the maximum is now the wind's own (`wind.MAX_DISTANCE_FEET`), the static is the unchanged default.
 
 ## [3.2.1] - 2026-11-21
 

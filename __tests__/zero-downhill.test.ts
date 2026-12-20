@@ -29,7 +29,7 @@ const rad = (a: Angular) => a.In(Unit.Radian);
 const deg = (a: Angular) => a.In(Unit.Degree);
 const grid = (...axes: number[][]): number[][] => axes.reduce<number[][]>((acc, axis) => acc.flatMap((p) => axis.map((v) => [...p, v])), [[]]);
 
-export function makeShot(sightHeightM: number, mvMps: number, lookAngleDeg: number, dragTable: DragTable = DragTables.G7): Shot {
+function makeShot(sightHeightM: number, mvMps: number, lookAngleDeg: number, dragTable: DragTable = DragTables.G7): Shot {
     return new Shot({
         weapon: new Weapon({ sightHeight: UNew.Meter(sightHeightM), twist: UNew.Inch(11) }),
         ammo: new Ammo({ dm: new DragModel({ bc: 0.243, dragTable }), mv: UNew.MPS(mvMps) }),

@@ -7,7 +7,7 @@
  */
 import { describe, expect, test } from "@jest/globals";
 import { WASM_AVAILABLE } from "./wasmAvailable";
-import { Ammo, Angular, Atmo, DragModel, DragTables, IntegrationMethod, TrajFlag, UNew, Unit, Velocity, Weapon, Wind } from "../src";
+import { Ammo, Atmo, DragModel, DragTables, IntegrationMethod, TrajFlag, UNew, Unit, Velocity, Weapon, Wind } from "../src";
 import type { HitResult } from "../src";
 import { Calculator } from "../src/interface";
 import { Shot } from "../src/shot";
@@ -61,7 +61,7 @@ function expectEventsClose(actual: HitResult, ref: HitResult, bound: number) {
         expectEventsClose(result, ref, 2.5);
     });
 
-    test.each([1e-6, 1e-7, 1e-8, 1e-9])("Cash-Karp: every adaptive tolerance in its real operating range stays within the same bounds (rtol %e)", async (rtol) => {
+    test.each([1e-6, 1e-7, 1e-8, 1e-9])("Cash-Karp: every adaptive tolerance in its real operating range stays within the same bounds (rtol %s)", async (rtol) => {
         // Bounds are deliberately not tightened per tolerance: height/velocity accuracy plateaus once the tolerance is tight enough, and
         // the accuracy of the event roots does not improve monotonically with it (it depends on where the accepted step boundaries fall).
         const shot = makeShot();

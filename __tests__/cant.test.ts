@@ -239,10 +239,9 @@ describe("the exact cant model of Shot", () => {
         }
         // The pitch is reachable as a barrel elevation only up to pi/2 - phi, phi = atan2(sin L, cos L cos c). A very high
         // sight on a steep cant needs more (the elevation has no pitch to aim back): the call has answered, nothing can hit.
-        if (pitch > Math.PI / 2 - Math.atan2(Math.sin(look), Math.cos(look) * Math.cos(cant)) + 1e-9) {
-            expect(Number.isFinite(rad(elevation))).toBe(true);
-            return;
-        }
+        const answered = Number.isFinite(rad(elevation));
+        expect(answered).toBe(true);
+        if (pitch > Math.PI / 2 - Math.atan2(Math.sin(look), Math.cos(look) * Math.cos(cant)) + 1e-9) return;
         shot.barrelElevation = elevation;
         const [missFt] = await fireMissFt(calc, shot, UNew.Meter(distanceM));
         if (steepCantCase) {

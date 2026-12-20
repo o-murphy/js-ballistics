@@ -13,7 +13,7 @@ import { describe, expect, test } from "@jest/globals";
 import { WASM_AVAILABLE } from "./wasmAvailable";
 import { methods } from "./integrationMethods";
 import { expectApprox } from "./_approx";
-import { Ammo, Angular, DragModel, DragTables, InterceptionError, InvalidArgumentError, UNew, Unit, Weapon, Wind } from "../src";
+import { Ammo, DragModel, DragTables, InterceptionError, InvalidArgumentError, UNew, Unit, Weapon, Wind } from "../src";
 import type { BaseTrajData, TrajectoryData } from "../src";
 import { Calculator } from "../src/interface";
 import { Shot } from "../src/shot";
