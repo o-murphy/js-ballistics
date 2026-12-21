@@ -272,4 +272,29 @@ describe("Angular normalisation to (-pi, pi] (py master test_angle_truncation)",
         expect(UNew[Unit.Degree](-45).rawValue).toBeCloseTo(-Math.PI / 4, 15);
         expect(UNew[Unit.Radian](0).rawValue).toBe(0);
     });
+
+    // Expected values computed with unit.py of py_ballisticcalc master: r = (x + pi) % (2 pi) - pi; r if r > -pi else pi.
+    test.each([
+        [Math.PI, Math.PI],
+        [-Math.PI, Math.PI],
+        [2 * Math.PI, 0],
+        [3 * Math.PI, Math.PI],
+        [0, 0],
+        [1e20, -1.2460027432731557],
+        [-1e20, 1.2460027432731557],
+        [NaN, Math.PI], // silent, as in Python
+        [Infinity, Math.PI],
+        [-Infinity, Math.PI],
+    ])("radians %p normalise to %p exactly (as py master)", (x, expected) => {
+        expect(UNew[Unit.Radian](x).rawValue).toBe(expected);
+    });
+
+    test("-0 is 0 (Object.is, as py master)", () => {
+        expect(Object.is(UNew[Unit.Radian](-0).rawValue, 0)).toBe(true);
+    });
+
+    test("in-range values skip the round trip (documented difference: not bit-identical to py for tiny angles)", () => {
+        expect(UNew[Unit.Radian](1e-300).rawValue).toBe(1e-300); // py gives 0.0
+        expect(UNew[Unit.Radian](0.5).rawValue).toBe(0.5);
+    });
 });
