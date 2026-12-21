@@ -3,7 +3,7 @@ import { Distance, unitTypeCoerce, Weight, Velocity, preferredUnits } from "./un
 import { DragTable, DragTableDataType, makeDataPoints } from "./drag_tables";
 import { cDegreesCtoK, cSpeedOfSoundMetric, cStandardTemperatureC } from "./constants";
 
-export { DragModel, BCPoint, DragModelMultiBC };
+export { DragModel, BCPoint, DragModelMultiBC, linearInterpolation, sectionalDensity };
 
 /**
  * Represents a ballistic coefficient point.
@@ -34,24 +34,27 @@ class BCPoint {
             throw new Error("Ballistic coefficient must be positive");
         }
 
-        if (Mach !== null && V !== null) {
-            // More explicit check for null
+        // As in the Python spec, a falsy value (null, undefined or a plain 0) means "not specified"
+        // (a Velocity instance is always a specified value).
+        const hasMach = !!Mach;
+        const hasV = V !== null && V !== undefined && V !== 0;
+
+        if (hasMach && hasV) {
             throw new Error("You cannot specify both 'Mach' and 'V' at the same time");
         }
 
-        if (Mach === null && V === null) {
-            // More explicit check for null
+        if (!hasMach && !hasV) {
             throw new Error("One of 'Mach' and 'V' must be specified");
         }
 
         this.BC = BC;
 
-        if (V !== null) {
-            this.V = unitTypeCoerce(V, Velocity, preferredUnits.velocity); // Pass V directly, not V ?? 0, as V is already handled as null
+        if (hasV) {
+            this.V = unitTypeCoerce(V as number | Velocity, Velocity, preferredUnits.velocity); // Pass V directly, not V ?? 0, as V is already handled as null
             this.Mach = this.V.In(Velocity.MPS) / BCPoint._machC(); // Call static method with class name
-        } else if (Mach !== null) {
+        } else if (hasMach) {
             this.V = null; // Ensure V is null if Mach is provided
-            this.Mach = Mach;
+            this.Mach = Mach as number;
         } else {
             // This branch should theoretically not be reached due to the earlier check,
             // but if it somehow is, ensure a clear error or defined state.
@@ -116,6 +119,10 @@ class DragModel {
         }
 
         this.dragTable = makeDataPoints(dragTable);
+        if (this.dragTable.length < 2) {
+            // A one-point table is extended by a second point, as in the Python spec
+            this.dragTable.push({ Mach: this.dragTable[0].Mach + 0.1, CD: this.dragTable[0].CD });
+        }
 
         this.bc = bc;
         this.weight = unitTypeCoerce(weight ?? 0, Weight, preferredUnits.weight);
@@ -126,6 +133,10 @@ class DragModel {
             this.sectionalDensity = this._getSectionalDensity();
             this.formFactor = this._getFormFactor(this.bc);
         }
+    }
+
+    toString(): string {
+        return `DragModel(BC=${this.bc}, wgt=${this.weight}, dia=${this.diameter}, len=${this.length})`;
     }
 
     /**
@@ -249,6 +260,12 @@ const linearInterpolation = (x: number[], xp: number[], yp: number[]): number[] 
             );
         }
         return []; // If all inputs are empty, return empty
+    }
+
+    for (let i = 1; i < xp.length; i++) {
+        if (xp[i] <= xp[i - 1]) {
+            throw new Error("xp must be strictly increasing with no duplicates");
+        }
     }
 
     const y: number[] = [];

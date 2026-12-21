@@ -50,6 +50,8 @@ top of it.
     - [Integration Method](#integration-method)
     - [Custom Calculator Config](#custom-calculator-config)
     - [Dense output and points between the rows](#dense-output-and-points-between-the-rows)
+    - [Engine API: apex, maximum range, lofted zero, raw integration](#engine-api-apex-maximum-range-lofted-zero-raw-integration)
+    - [Tolerances and config validation](#tolerances-and-config-validation)
   - [Browser / CDN Usage](#browser--cdn-usage)
     - [Via jsDelivr](#via-jsdelivr)
     - [Via unpkg](#via-unpkg)
@@ -89,18 +91,28 @@ git submodule update --init --recursive
 ### WASM toolchain
 
 The engine is bclibc's bare WebAssembly module (imports nothing; the core never throws, so it is built without C++
-exceptions). `make build-wasm` compiles it with zig (~84 KB):
+exceptions) and speaks bclibc's flat **C ABI v3** (`BCLIBCFFI_*`: an engine handle and a dense trajectory handle; the 45
+exported functions are checked by `scripts/check-wasm.mjs`). `make build-wasm` compiles it with zig (~120 KB):
 
 ```bash
 uv run --with ziglang make build-wasm     # zig comes from the ziglang package; or put zig on PATH / pass ZIG=/path/to/zig
 ```
 
-wasi-sdk builds the same module (~1 MB) if you prefer it:
+wasi-sdk builds the same module (~1 MB) if you prefer it (wasi-sdk 34.0 is the tested version: it builds, imports nothing and passes
+the whole jest suite):
 
 ```bash
 export WASI_SDK_PATH=/opt/wasi-sdk-34.0
 make build WASM_TOOLCHAIN=wasi-sdk
 ```
+
+**ABI version check.** On load the wrapper reads `BCLIBCFFI_get_version()` and the layout table (97 values) and refuses a module
+that is not of C ABI 3 (`AbiMismatchError`). Until bclibc tags `v3.0.0`, the pinned submodule reports a pre-tag build
+(`2.2.1-<n>-g<hash>`, or `0.1.0-git-<hash>` from a source tree without tags); the version check accepts those development builds and
+relies on the layout table instead. It will refuse a *tagged* 2.x release, and any other major.
+
+To see ABI drift early, the `bclibc main (ABI drift)` workflow builds and tests against the head of bclibc `main` (it commits nothing and is
+not a required check).
 
 ### Build
 
@@ -114,7 +126,12 @@ make build-ts       # TypeScript only  → generates dist/
 
 ```bash
 yarn test           # requires WASM to be built first (make build-wasm)
+yarn check:wasm     # the built module: no imports, 45 BCLIBCFFI_* exports, every function the wrapper uses
 ```
+
+Without `build/bclibc.js` a local `yarn test` still runs: it falls back to `__stubs__/`, the engine tests are skipped and only the
+pure-TypeScript ones (units, atmosphere, drag tables, ...) run. **In CI (`CI=true`) or with `REQUIRE_WASM=1` a missing build is an error**
+(`jest.config.js` refuses to start), so a green CI run never means "the engine tests were skipped"; `ALLOW_WASM_STUB=1` opts out.
 
 ### Lint & type-check
 
@@ -201,7 +218,7 @@ result.samples.forEach((p) => {
 | `DragModel`      | Ballistic coefficient + drag table (G1, G7, …)                                  |
 | `Ammo`           | Bullet + muzzle velocity + powder temperature                                   |
 | `Weapon`         | Sight height, twist rate, zero elevation                                        |
-| `Atmo`           | Atmospheric conditions (altitude, temp, pressure, humidity)                     |
+| `Atmo`           | Atmospheric conditions (altitude, temp, pressure, humidity); `temperatureAtAltitude`, `pressureAtAltitude`, `getDensityAndMachForAltitude`, `machC` / `machK` |
 | `Wind`           | Wind layer (velocity, direction, until-distance)                                |
 | `Shot`           | Combines all inputs; holds look/relative/cant angles and Coriolis               |
 | `Calculator`     | Engine wrapper; async `fire()`, `setWeaponZero()`, `barrelElevationForTarget()` |
@@ -477,6 +494,72 @@ Errors that are not a solver's have types of their own (`BclibcError`, with `kin
 
 ---
 
+### Engine API: apex, maximum range, lofted zero, raw integration
+
+`Calculator` has the operations of py_ballisticcalc's `EngineProtocol` (and of its engines), in camelCase. All are `async` and take a
+`Shot`; distances are a `Distance` or a number in the preferred units.
+
+| py_ballisticcalc                             | js-ballistics                                             | Returns                                             |
+| -------------------------------------------- | --------------------------------------------------------- | --------------------------------------------------- |
+| `find_apex(shot)`                            | `findApex(shot)`                                          | `TrajectoryData` (flag `APEX`)                      |
+| `find_max_range(shot, angle_bracket_deg)`    | `findMaxRange(shot, [0, 90])`                             | `[Distance, Angular]` (slant range, launch angle)   |
+| `zero_angle(shot, distance)`                 | `zeroAngle(shot, distance)`                               | `Angular`: total elevation, look angle included     |
+| `zero_point(shot, distance)`                 | `zeroPoint(shot, distance)`                               | `[Angular, TrajectoryData]` (terminal `RANGE` point) |
+| `find_zero_angle(shot, distance, lofted)`    | `findZeroAngle(shot, distance, lofted = false)`           | `Angular`                                           |
+| `find_zero_point(shot, distance, lofted)`    | `findZeroPoint(shot, distance, lofted = false)`           | `[Angular, TrajectoryData]`                         |
+| `integrate_raw_at(shot, key, value)`         | `integrateRawAt(shot, key, value)`                        | `[BaseTrajData, TrajectoryData]`                    |
+| `get_calc_step()`                            | `getCalcStep()`                                           | seconds                                             |
+| `get_step_stats()`, `integration_step_count` | `getStepStats()`, `integrationStepCount`                  | `[accepted, rejected]` of the last `fire`           |
+| `relative_tolerance`, `absolute_tolerance`   | `relativeTolerance`, `absoluteTolerance` (get and set)    | number                                              |
+| `APEX_IS_MAX_RANGE_RADIANS`, `ALLOWED_ZERO_ERROR_FEET` | `Calculator.APEX_IS_MAX_RANGE_RADIANS`, `Calculator.ALLOWED_ZERO_ERROR_FEET` | number              |
+
+The two zero searches are the ones of Python: `zeroAngle` / `zeroPoint` are Newton's method with Ridder's as the fallback (what
+`barrelElevationForTarget`, `setWeaponZero` and `aim` use, relative to the look angle and the weapon zero); `findZeroAngle` /
+`findZeroPoint` are Ridder's method only, and with `lofted: true` give the higher arc (between the elevation of maximum range and 89.9
+degrees) that reaches the same point. They return the total elevation (look angle included), as the Python engines do.
+`integrateRawAt` takes the key by the attribute names of Python's `BaseTrajData` (`"time"`, `"mach"`, `"position.x"`, `"position.y"`,
+`"position.z"`, `"velocity.x"`, `"velocity.y"`, `"velocity.z"`) or by a `BaseTrajDataInterpKey`; the value is in feet, seconds, feet per
+second.
+
+```typescript
+const calc = new Calculator();
+const apex = await calc.findApex(shot); // the shot needs a barrel elevation above 0
+const [maxRange, angle] = await calc.findMaxRange(shot); // or findMaxRange(shot, [0, 45])
+const low = await calc.findZeroAngle(shot, UNew.Meter(100));
+const high = await calc.findZeroAngle(shot, UNew.Meter(100), true); // lofted
+const [raw, full] = await calc.integrateRawAt(shot, "position.x", UNew.Meter(300).foot);
+```
+
+Not exposed: Python's private `_find_zero_newton` (Newton's method without the fallback), `error_at_distance` and `range_for_angle`
+(nested functions of the Python zero and max-range searches, not part of the protocol). bclibc has them (`BCLIBCFFI_engine_zero_angle`,
+`_error_at_distance`, `_range_for_angle`), and they can be added without a change to the existing API.
+
+---
+
+### Tolerances and config validation
+
+The adaptive methods (`CASH_KARP`, `DOPRI`, `TSITOURAS`) take `config.relativeTolerance` (finite and positive) and
+`config.absoluteTolerance` (finite and non-negative), both 1e-6 by default; they apply to every operation, and `fire` can override them for
+one call. The fixed-step methods ignore them. They are checked with the messages of py_ballisticcalc, as an `InvalidArgumentError` (a
+`ValueError` there): when the `Calculator` of an adaptive method is made, in the `relativeTolerance` / `absoluteTolerance` setters (any method), and at every operation:
+
+| value                                    | error                                                              |
+| ---------------------------------------- | ------------------------------------------------------------------ |
+| `relativeTolerance` NaN, infinite, <= 0  | `InvalidArgumentError`: `relative_tolerance must be finite and positive`   |
+| `absoluteTolerance` NaN, infinite, < 0   | `InvalidArgumentError`: `absolute_tolerance must be finite and non-negative` |
+| `gravityConstant` zero, positive, NaN, infinite | `InvalidArgumentError`: `gravity_constant must be negative and finite, in ft/s^2 with the y axis up, ...` (bclibc's text) |
+| `stepMultiplier` 0 or negative           | `InvalidArgumentError`: `DEFAULT_TIME_STEP (times cStepMultiplier) must be positive, got <step>` |
+| `stepMultiplier` NaN                     | `SolverRuntimeError`: `Non-finite integration state (NaN or Inf in position or velocity): ...` |
+
+```typescript
+const calc = new Calculator({ method: IntegrationMethod.DOPRI, config: { relativeTolerance: 1e-8 } });
+calc.absoluteTolerance = 1e-9;
+await calc.fire({ shot, trajectoryRange: 1000 });
+const [accepted, rejected] = calc.getStepStats(); // of that fire; a fixed-step method has [steps, 0]
+```
+
+---
+
 ## Browser / CDN Usage
 
 ### Via jsDelivr
@@ -540,6 +623,20 @@ calc.fire({
 
 calc.setWeaponZero(shot: Shot, distance: number | Distance): Promise<Angular>
 calc.barrelElevationForTarget(shot: Shot, distance: number | Distance): Promise<Angular>
+
+// the engine API (see "Engine API" above)
+calc.findApex(shot: Shot): Promise<TrajectoryData>
+calc.findMaxRange(shot: Shot, angleBracketDeg?: [number, number]): Promise<[Distance, Angular]>
+calc.zeroAngle(shot: Shot, distance: number | Distance): Promise<Angular>
+calc.zeroPoint(shot: Shot, distance: number | Distance): Promise<[Angular, TrajectoryData]>
+calc.findZeroAngle(shot: Shot, distance: number | Distance, lofted?: boolean): Promise<Angular>
+calc.findZeroPoint(shot: Shot, distance: number | Distance, lofted?: boolean): Promise<[Angular, TrajectoryData]>
+calc.integrateRawAt(shot: Shot, key: string | BaseTrajDataInterpKey, value: number): Promise<[BaseTrajData, TrajectoryData]>
+calc.getCalcStep(): number
+calc.getStepStats(): [number, number]
+calc.integrationStepCount: number
+calc.relativeTolerance: number   // get / set
+calc.absoluteTolerance: number   // get / set
 ```
 
 ### `HitResult`
@@ -564,6 +661,10 @@ hit.dangerSpace(atRange, targetHeight): Promise<DangerSpace>
 `energy`, `ogw`, `flag`
 
 ### Unit system
+
+The conversion factors are the exact SI / legal definitions, as in py_ballisticcalc: 1 ft = 0.3048 m, 1 lb = 0.45359237 kg (= 7000 gr),
+g0 = 9.80665 m/s², 1 nmi = 1852 m, 1 mile = 1609.344 m, 1 atm = 101325 Pa = 760 mmHg (so 1 atm = 1013.25 hPa exactly), 1 inch/100 yd and
+1 cm/100 m are the linear slopes 1/3600 and 1/10000 (not `atan`). An `Angular` is normalised to (-π, π] (540° is 180°, -270° is 90°).
 
 ```typescript
 // Construct a unit value

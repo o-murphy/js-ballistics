@@ -13,6 +13,8 @@ on:
       - "yarn.lock"
       - "tsconfig*.json"
       - "jest.config.*"
+      - "jest.wasm.js"
+      - "scripts/**"
       - "Makefile"
       - ".github/workflows/test.yml"
   workflow_dispatch:
@@ -24,6 +26,7 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
 
@@ -45,8 +48,14 @@ jobs:
       - name: Build WASM
         run: uv run --no-project --with ziglang make build-wasm
 
+      - name: Check the WASM module (built, imports nothing, 45 BCLIBCFFI_* exports, wrapper's functions present)
+        run: node scripts/check-wasm.mjs
+
       - name: TypeScript type check
         run: npx tsc --noEmit
+
+      - name: Lint
+        run: yarn lint
 
       - name: Build JS bundle
         run: make build-ts
@@ -63,7 +72,9 @@ jobs:
           fi
           echo "Bundle check passed: WASM is inlined in dist/"
 
-      - run: yarn test
+      # CI=true makes jest refuse to start without build/bclibc.js (see jest.wasm.js): no silent stub run.
+      - name: Run tests (the WASM engine tests must run, not skip)
+        run: yarn test
 
       - name: Pack npm tarball
         run: npm pack
@@ -77,6 +88,7 @@ jobs:
   smoke-test:
     needs: test
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/download-artifact@v8
         with:

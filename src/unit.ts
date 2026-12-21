@@ -82,6 +82,87 @@ type PressureUnit = Unit.MmHg | Unit.InHg | Unit.Bar | Unit.hPa | Unit.PSI;
 //     In: (units: Unit) => number;
 // }
 
+// ---------------------------------------------------------------------------
+// Conversion factors: raw = value * factor (the exact definitions of
+// py_ballisticcalc/unit.py). Raw units: radian, inch, m/s, grain, mmHg, ft·lbf.
+// ---------------------------------------------------------------------------
+const LB_KG = 0.45359237; // 1 lb, exact
+const G0 = 9.80665; // standard gravity, m/s2, exact
+const FOOT_M = 0.3048; // 1 ft, exact
+const INCH_M = 0.0254; // 1 in, exact
+const PA_PER_MMHG = 101325.0 / 760.0; // 1 mmHg as the torr: 1 atm = 760 mmHg = 101325 Pa
+
+const ANGULAR_FACTORS: Partial<Record<Unit, number>> = {
+    [Unit.Radian]: 1.0,
+    [Unit.Degree]: Math.PI / 180,
+    [Unit.MOA]: Math.PI / (60 * 180),
+    [Unit.MIL]: Math.PI / 3200,
+    [Unit.MRad]: 1.0 / 1000,
+    [Unit.Thousand]: Math.PI / 3000,
+    [Unit.InchesPer100Yd]: 1.0 / 3600,
+    [Unit.CmPer100M]: 1.0 / 10000,
+    [Unit.OClock]: Math.PI / 6,
+};
+
+const DISTANCE_FACTORS: Partial<Record<Unit, number>> = {
+    [Unit.Inch]: 1.0,
+    [Unit.Foot]: 12.0,
+    [Unit.Yard]: 36.0,
+    [Unit.Mile]: 63360.0,
+    [Unit.NauticalMile]: 1852.0 / INCH_M, // exact: 1 nmi = 1852 m
+    [Unit.Line]: 0.1,
+    [Unit.Millimeter]: 1.0 / 25.4,
+    [Unit.Centimeter]: 10.0 / 25.4,
+    [Unit.Meter]: 1000.0 / 25.4,
+    [Unit.Kilometer]: 1000000.0 / 25.4,
+};
+
+const VELOCITY_FACTORS: Partial<Record<Unit, number>> = {
+    [Unit.MPS]: 1.0,
+    [Unit.KMH]: 1.0 / 3.6,
+    [Unit.FPS]: FOOT_M, // exact
+    [Unit.MPH]: 1609.344 / 3600.0, // exact international mile per hour
+    [Unit.KT]: 1852.0 / 3600.0, // exact nautical mile per hour
+};
+
+const WEIGHT_FACTORS: Partial<Record<Unit, number>> = {
+    [Unit.Grain]: 1.0,
+    [Unit.Ounce]: 437.5,
+    [Unit.Gram]: 7000.0 / (LB_KG * 1000.0), // 1 lb = 0.45359237 kg = 7000 gr
+    [Unit.Pound]: 7000.0,
+    [Unit.Kilogram]: 7000.0 / LB_KG,
+    [Unit.Newton]: 7000.0 / (LB_KG * G0), // weight of a mass under standard gravity
+};
+
+const PRESSURE_FACTORS: Partial<Record<Unit, number>> = {
+    [Unit.MmHg]: 1.0,
+    [Unit.InHg]: 25.4,
+    [Unit.Bar]: 100000.0 / PA_PER_MMHG,
+    [Unit.hPa]: 100.0 / PA_PER_MMHG,
+    [Unit.PSI]: (LB_KG * G0) / (INCH_M * INCH_M) / PA_PER_MMHG,
+};
+
+const ENERGY_FACTORS: Partial<Record<Unit, number>> = {
+    [Unit.FootPound]: 1.0,
+    [Unit.Joule]: 1.0 / (FOOT_M * LB_KG * G0), // 1 ft·lbf = 1.3558179483314004 J
+};
+
+/** Normalise an angle in radians to the half-open interval (-pi, pi] (as py_ballisticcalc). */
+function normalizeAngle(radians: number): number {
+    if (radians > -Math.PI && radians <= Math.PI) {
+        // already in range: skip the (x + pi) % 2pi - pi round trip, which costs ~1e-16 absolute (so tiny angles are not bit-identical to
+        // py: 1e-300 stays 1e-300, py gives 0.0). -0 is mapped to 0 as py does.
+        return radians === 0 ? 0 : radians;
+    }
+    const twoPi = 2.0 * Math.PI;
+    let m = (radians + Math.PI) % twoPi;
+    if (m !== 0 && m < 0) {
+        m += twoPi; // Python-style modulo: result takes the sign of the divisor
+    }
+    const r = m - Math.PI;
+    return r > -Math.PI ? r : Math.PI; // move -pi to +pi
+}
+
 class Dimension<AllowedUnitT extends Unit> {
     /**
      * Abstract class for unit of measure instance definition.
@@ -230,69 +311,19 @@ class Angular extends Dimension<AngularUnit> {
     }
 
     protected toRaw(value: number, units: AngularUnit): number {
-        let result = 0;
-
-        switch (units) {
-            case Unit.Radian:
-                result = value;
-                break;
-            case Unit.Degree:
-                result = (value / 180) * Math.PI;
-                break;
-            case Unit.MOA:
-                result = ((value / 180) * Math.PI) / 60;
-                break;
-            case Unit.MIL:
-                result = (value / 3200) * Math.PI;
-                break;
-            case Unit.MRad:
-                result = value / 1000;
-                break;
-            case Unit.Thousand:
-                result = (value / 3000) * Math.PI;
-                break;
-            case Unit.InchesPer100Yd:
-                result = Math.atan(value / 3600);
-                break;
-            case Unit.CmPer100M:
-                result = Math.atan(value / 10000);
-                break;
-            case Unit.OClock:
-                result = (value / 6) * Math.PI;
-                break;
-            default:
-                return super.toRaw(value, units);
+        const factor = ANGULAR_FACTORS[units];
+        if (factor === undefined) {
+            return super.toRaw(value, units);
         }
-
-        if (result > 2 * Math.PI) {
-            result = result % (2 * Math.PI);
-        }
-        return result;
+        return normalizeAngle(value * factor);
     }
 
     protected fromRaw(value: number, units: AngularUnit): number {
-        switch (units) {
-            case Unit.Radian:
-                return value;
-            case Unit.Degree:
-                return (value * 180) / Math.PI;
-            case Unit.MOA:
-                return ((value * 180) / Math.PI) * 60;
-            case Unit.MIL:
-                return (value * 3200) / Math.PI;
-            case Unit.MRad:
-                return value * 1000;
-            case Unit.Thousand:
-                return (value * 3000) / Math.PI;
-            case Unit.InchesPer100Yd:
-                return Math.tan(value) * 3600;
-            case Unit.CmPer100M:
-                return Math.tan(value) * 10000;
-            case Unit.OClock:
-                return (value * 6) / Math.PI;
-            default:
-                return super.fromRaw(value, units);
+        const factor = ANGULAR_FACTORS[units];
+        if (factor === undefined) {
+            return super.fromRaw(value, units);
         }
+        return value / factor;
     }
 }
 
@@ -325,57 +356,13 @@ class Distance extends Dimension<DistanceUnit> {
     }
 
     protected toRaw(value: number, units: DistanceUnit): number {
-        switch (units) {
-            case Unit.Inch:
-                return value;
-            case Unit.Foot:
-                return value * 12;
-            case Unit.Yard:
-                return value * 36;
-            case Unit.Mile:
-                return value * 63360;
-            case Unit.NauticalMile:
-                return value * 72913.3858;
-            case Unit.Line:
-                return value / 10;
-            case Unit.Millimeter:
-                return value / 25.4;
-            case Unit.Centimeter:
-                return value / 2.54;
-            case Unit.Meter:
-                return (value / 25.4) * 1000;
-            case Unit.Kilometer:
-                return (value / 25.4) * 1000000;
-            default:
-                return super.toRaw(value, units);
-        }
+        const factor = DISTANCE_FACTORS[units];
+        return factor === undefined ? super.toRaw(value, units) : value * factor;
     }
 
     protected fromRaw(value: number, units: DistanceUnit): number {
-        switch (units) {
-            case Unit.Inch:
-                return value;
-            case Unit.Foot:
-                return value / 12;
-            case Unit.Yard:
-                return value / 36;
-            case Unit.Mile:
-                return value / 63360;
-            case Unit.NauticalMile:
-                return value / 72913.3858;
-            case Unit.Line:
-                return value * 10;
-            case Unit.Millimeter:
-                return value * 25.4;
-            case Unit.Centimeter:
-                return value * 2.54;
-            case Unit.Meter:
-                return (value * 25.4) / 1000;
-            case Unit.Kilometer:
-                return (value * 25.4) / 1000000;
-            default:
-                return super.fromRaw(value, units);
-        }
+        const factor = DISTANCE_FACTORS[units];
+        return factor === undefined ? super.fromRaw(value, units) : value / factor;
     }
 }
 
@@ -403,37 +390,13 @@ class Velocity extends Dimension<VelocityUnit> {
     }
 
     protected toRaw(value: number, units: VelocityUnit): number {
-        switch (units) {
-            case Unit.MPS: // Meters Per Second
-                return value;
-            case Unit.KMH: // Kilometers Per Hour
-                return value / 3.6;
-            case Unit.FPS: // Feet Per Second
-                return value / 3.2808399;
-            case Unit.MPH: // Miles Per Hour
-                return value / 2.23693629;
-            case Unit.KT: // Knots
-                return value / 1.94384449;
-            default:
-                return super.toRaw(value, units);
-        }
+        const factor = VELOCITY_FACTORS[units];
+        return factor === undefined ? super.toRaw(value, units) : value * factor;
     }
 
     protected fromRaw(value: number, units: VelocityUnit): number {
-        switch (units) {
-            case Unit.MPS: // Meters Per Second
-                return value;
-            case Unit.KMH: // Kilometers Per Hour
-                return value * 3.6;
-            case Unit.FPS: // Feet Per Second
-                return value * 3.2808399;
-            case Unit.MPH: // Miles Per Hour
-                return value * 2.23693629;
-            case Unit.KT: // Knots
-                return value * 1.94384449;
-            default:
-                return super.fromRaw(value, units);
-        }
+        const factor = VELOCITY_FACTORS[units];
+        return factor === undefined ? super.fromRaw(value, units) : value / factor;
     }
 }
 
@@ -462,41 +425,13 @@ class Weight extends Dimension<WeightUnit> {
     }
 
     protected toRaw(value: number, units: WeightUnit): number {
-        switch (units) {
-            case Unit.Grain:
-                return value;
-            case Unit.Gram:
-                return value * 15.4323584;
-            case Unit.Kilogram:
-                return value * 15432.3584;
-            case Unit.Newton:
-                return value * 151339.73750336;
-            case Unit.Pound:
-                return value / 0.000142857143;
-            case Unit.Ounce:
-                return value * 437.5;
-            default:
-                return super.toRaw(value, units);
-        }
+        const factor = WEIGHT_FACTORS[units];
+        return factor === undefined ? super.toRaw(value, units) : value * factor;
     }
 
     protected fromRaw(value: number, units: WeightUnit): number {
-        switch (units) {
-            case Unit.Grain:
-                return value;
-            case Unit.Gram:
-                return value / 15.4323584;
-            case Unit.Kilogram:
-                return value / 15432.3584;
-            case Unit.Newton:
-                return value / 151339.73750336;
-            case Unit.Pound:
-                return value * 0.000142857143;
-            case Unit.Ounce:
-                return value / 437.5;
-            default:
-                return super.fromRaw(value, units);
-        }
+        const factor = WEIGHT_FACTORS[units];
+        return factor === undefined ? super.fromRaw(value, units) : value / factor;
     }
 }
 
@@ -516,37 +451,13 @@ class Pressure extends Dimension<PressureUnit> {
     }
 
     protected toRaw(value: number, units: PressureUnit): number {
-        switch (units) {
-            case Unit.MmHg: // Millimeters of Mercury (base unit)
-                return value;
-            case Unit.InHg: // Inches of Mercury
-                return value * 25.4;
-            case Unit.Bar:
-                return value * 750.061683;
-            case Unit.hPa: // Hectopascals
-                return (value * 750.061683) / 1000;
-            case Unit.PSI: // Pounds per Square Inch
-                return value * 51.714924102396;
-            default:
-                return super.toRaw(value, units);
-        }
+        const factor = PRESSURE_FACTORS[units];
+        return factor === undefined ? super.toRaw(value, units) : value * factor;
     }
 
     protected fromRaw(value: number, units: PressureUnit): number {
-        switch (units) {
-            case Unit.MmHg: // Millimeters of Mercury (base unit)
-                return value;
-            case Unit.InHg: // Inches of Mercury
-                return value / 25.4;
-            case Unit.Bar:
-                return value / 750.061683;
-            case Unit.hPa: // Hectopascals
-                return (value / 750.061683) * 1000;
-            case Unit.PSI: // Pounds per Square Inch
-                return value / 51.714924102396;
-            default:
-                return super.fromRaw(value, units);
-        }
+        const factor = PRESSURE_FACTORS[units];
+        return factor === undefined ? super.fromRaw(value, units) : value / factor;
     }
 }
 
@@ -616,23 +527,13 @@ class Energy extends Dimension<EnergyUnit> {
     }
 
     protected toRaw(value: number, units: EnergyUnit): number {
-        if (units === Unit.FootPound) {
-            return value;
-        }
-        if (units === Unit.Joule) {
-            return value * 0.737562149277;
-        }
-        return super.toRaw(value, units);
+        const factor = ENERGY_FACTORS[units];
+        return factor === undefined ? super.toRaw(value, units) : value * factor;
     }
 
     protected fromRaw(value: number, units: EnergyUnit): number {
-        if (units === Unit.FootPound) {
-            return value;
-        }
-        if (units === Unit.Joule) {
-            return value / 0.737562149277;
-        }
-        return super.fromRaw(value, units);
+        const factor = ENERGY_FACTORS[units];
+        return factor === undefined ? super.fromRaw(value, units) : value / factor;
     }
 }
 

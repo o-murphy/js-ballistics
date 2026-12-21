@@ -1,7 +1,7 @@
 {
     "name": "js-ballistics",
     "type": "module",
-    "version": "3.2.1",
+    "version": "4.0.0",
     "description": "ISC library for small arms ballistic calculations (JavaScript ES6+)",
     "main": "./dist/index.cjs",
     "module": "./dist/index.js",
@@ -15,6 +15,7 @@
     },
     "scripts": {
         "test": "NODE_OPTIONS='--experimental-vm-modules' jest",
+        "check:wasm": "node scripts/check-wasm.mjs",
         "test:rebuild": "yarn build && NODE_OPTIONS='--experimental-vm-modules' jest",
         "format": "prettier --write \"**/*.{js,jsx,ts,tsx,json,css,scss,md}\"",
         "format:check": "prettier --check \"**/*.{js,jsx,ts,tsx,json,css,scss,md}\"",
@@ -23,6 +24,9 @@
         "build": "make build",
         "prepublishOnly": "npm run build",
         "deploy": "touch dist/.nojekyll && gh-pages -d dist"
+    },
+    "engines": {
+        "node": ">=20.11"
     },
     "files": [
         "dist"

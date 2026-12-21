@@ -16,6 +16,8 @@ import {
     cStandardPressureMetric,
     cLapseRateMetric,
     cStandardTemperatureC,
+    cLapseRateKperFoot,
+    cSpeedOfSoundMetric,
 } from "./constants";
 import {
     unitTypeCoerce,
@@ -29,6 +31,9 @@ import {
 } from "./unit";
 
 export { Atmo, Vacuum, Wind, Coriolis };
+
+/** 1 m/s in ft/s (exact: 1 / 0.3048) */
+const MPS_TO_FPS = 1.0 / 0.3048;
 
 class Atmo {
     protected _altitude: Distance;
@@ -153,6 +158,63 @@ class Atmo {
         return this._densityRatio * cStandardDensity;
     }
 
+    /**
+     * Interpolate the temperature (°C) at an altitude using the lapse rate; bounded below by the model limit.
+     *
+     * @param {number} altitude - Altitude above mean sea level, ft.
+     */
+    temperatureAtAltitude(altitude: number): number {
+        let t = (altitude - this._a0) * cLapseRateKperFoot + this._t0;
+        if (t < Atmo.cLowestTempC) {
+            t = Atmo.cLowestTempC;
+            console.warn(
+                `Temperature interpolated from altitude fell below minimum model limit. Bounded at ${cLowestTempF}°F.`
+            );
+        }
+        return t;
+    }
+
+    /**
+     * Interpolate the pressure (hPa) at an altitude using the barometric formula.
+     *
+     * @param {number} altitude - Altitude above mean sea level, ft.
+     */
+    pressureAtAltitude(altitude: number): number {
+        return (
+            this._p0 *
+            Math.pow(
+                1 + (cLapseRateKperFoot * (altitude - this._a0)) / (this._t0 + cDegreesCtoK),
+                cPressureExponent
+            )
+        );
+    }
+
+    /**
+     * Density ratio and Mach 1 (fps) for an altitude (lapse-rate interpolation; the cached
+     * base values are used within 30 ft of the base altitude).
+     *
+     * @param {number} altitude - Altitude above mean sea level, ft.
+     * @returns {[number, number]} `[densityRatio, machFps]`.
+     */
+    getDensityAndMachForAltitude(altitude: number): [number, number] {
+        if (Math.abs(this._a0 - altitude) < 30) {
+            return [this._densityRatio, this._mach];
+        }
+        if (altitude > 36089) {
+            console.warn(
+                "Density request for altitude above modeled troposphere. Atmospheric model not valid here."
+            );
+        }
+        const tK = this.temperatureAtAltitude(altitude) + cDegreesCtoK;
+        const mach = Atmo.machK(tK) * MPS_TO_FPS;
+        const p = this.pressureAtAltitude(altitude);
+        if (this._p0 === 0) {
+            return [0.0, mach]; // Vacuum: no air at any altitude
+        }
+        const densityDelta = ((this._t0 + cDegreesCtoK) * p) / (this._p0 * tK);
+        return [this._densityRatio * densityDelta, mach];
+    }
+
     static standardTemperature(altitude: Distance): Temperature {
         return UNew.Fahrenheit(cStandardTemperatureF + altitude.foot * cLapseRateImperial);
     }
@@ -198,7 +260,29 @@ class Atmo {
         return Math.sqrt(fahrenheit + cDegreesFtoR) * cSpeedOfSoundImperial;
     }
 
+    static machC(celsius: number): number {
+        if (celsius < -cDegreesCtoK) {
+            const bad = celsius;
+            celsius = Atmo.cLowestTempC;
+            console.warn(`Invalid temperature: ${bad}°C. Adjusted to (${celsius}°C).`);
+        }
+        return Atmo.machK(celsius + cDegreesCtoK);
+    }
+
+    static machK(kelvin: number): number {
+        if (kelvin < 0) {
+            const bad = kelvin;
+            kelvin = Atmo.cLowestTempC + cDegreesCtoK;
+            console.warn(`Invalid temperature: ${bad}K. Adjusted to (${kelvin}K).`);
+        }
+        return Math.sqrt(kelvin) * cSpeedOfSoundMetric;
+    }
+
     static calculateAirDensity(t: number, p_hpa: number, humidity: number): number {
+        // Vacuum: no air, and the water-vapor mole fraction below divides by the pressure
+        if (p_hpa <= 0) {
+            return 0.0;
+        }
         const R = 8.314472; // J/(mol·K), universal gas constant
         const M_a = 28.96546e-3; // kg/mol, molar mass of dry air
         const M_v = 18.01528e-3; // kg/mol, molar mass of water vapor
@@ -292,7 +376,10 @@ class Wind {
     readonly velocity: Velocity;
     readonly directionFrom: Angular;
     readonly untilDistance: Distance;
-    public static MAX_DISTANCE_FEET: number = cMaxWindDistanceFeet;
+    /** The default maximum wind distance, ft (the class constant: a Wind never changes it) */
+    public static readonly MAX_DISTANCE_FEET: number = cMaxWindDistanceFeet;
+    /** The maximum wind distance of this wind, ft (`max_distance_feet` of the constructor): its default `untilDistance` */
+    readonly MAX_DISTANCE_FEET: number;
 
     /**
      * Stores wind data at the desired distance.
@@ -315,11 +402,11 @@ class Wind {
         maxDistanceFeet?: number;
     } = {}) {
         // Coerce input values to appropriate units
-        Wind.MAX_DISTANCE_FEET = maxDistanceFeet ?? cMaxWindDistanceFeet;
+        this.MAX_DISTANCE_FEET = maxDistanceFeet || cMaxWindDistanceFeet;
         this.velocity = unitTypeCoerce(velocity ?? 0, Velocity, preferredUnits.velocity);
         this.directionFrom = unitTypeCoerce(directionFrom ?? 0, Angular, preferredUnits.angular);
         this.untilDistance = unitTypeCoerce(
-            untilDistance ?? UNew.Foot(Wind.MAX_DISTANCE_FEET),
+            untilDistance ?? UNew.Foot(this.MAX_DISTANCE_FEET),
             Distance,
             preferredUnits.distance
         );
@@ -330,7 +417,7 @@ class Wind {
             velocity_fps: this.velocity.fps,
             direction_from_rad: this.directionFrom.rad,
             until_distance_ft: this.untilDistance.foot,
-            MAX_DISTANCE_FEET: Wind.MAX_DISTANCE_FEET,
+            MAX_DISTANCE_FEET: this.MAX_DISTANCE_FEET,
         };
     }
 }
