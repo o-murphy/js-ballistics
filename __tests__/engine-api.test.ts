@@ -284,12 +284,24 @@ const slowConfig = (method: number) =>
 
         test("zeroAngle (Newton, Ridder fallback) succeeds", async () => {
             const { shot, distance } = make();
-            expect(await calc.setWeaponZero(shot, distance)).toBeDefined();
+            // Python only asserts "not None" (no raise); here the result is the weapon's zero elevation: finite, above the line, stored
+            const zero = await calc.setWeaponZero(shot, distance);
+            expect(zero).toBeInstanceOf(Angular);
+            const elevation = zero.In(Unit.Degree);
+            expect(Number.isFinite(elevation)).toBe(true);
+            expect(elevation).toBeGreaterThan(0);
+            expect(elevation).toBeLessThan(90);
+            expect(shot.weapon.zeroElevation.In(Unit.Degree)).toBe(elevation);
         });
 
         test("findZeroAngle (Ridder) converges", async () => {
             const { shot, distance } = make();
-            expect(await calc.findZeroAngle(shot, distance)).toBeDefined();
+            const angle = await calc.findZeroAngle(shot, distance);
+            expect(angle).toBeInstanceOf(Angular);
+            const elevation = angle.In(Unit.Degree);
+            expect(Number.isFinite(elevation)).toBe(true);
+            expect(elevation).toBeGreaterThan(shot.slantAngle.In(Unit.Degree));
+            expect(elevation).toBeLessThan(90);
         });
     });
 

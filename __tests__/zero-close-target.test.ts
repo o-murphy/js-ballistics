@@ -42,7 +42,17 @@ async function fireWithZero(calc: Calculator, shot: Shot, zeroAngle: Angular, di
     return point;
 }
 
-(WASM_AVAILABLE ? describe : describe.skip).each(methods)("zero of close targets $name", ({ method }) => {
+/**
+ * Cases (method|sight height|distance) whose zero is a fast-path straight line: the zero finder integrates nothing, so `findZeroPoint`
+ * has no trajectory point and throws a SolverRuntimeError (Python skips these). 13 of the 36 cases: sight 0.5 m at 0.2 and 0.9 m on all
+ * six methods, and sight 0.1 m at 0.2 m on EULER. Any other case must return a point, and these must throw: both directions are asserted.
+ */
+const NO_POINT_CASES = new Set([
+    ...methods.flatMap((m) => [`${m.name}|0.5|0.2`, `${m.name}|0.5|0.9`]),
+    "EULER|0.1|0.2",
+]);
+
+(WASM_AVAILABLE ? describe : describe.skip).each(methods)("zero of close targets $name", ({ name, method }) => {
     const calc = () => new Calculator({ method });
 
     test.each(grid(VELOCITIES_MPS, SIGHT_HEIGHTS_M, CLOSE_TARGETS_M) as [number, number, number][])(
@@ -67,24 +77,35 @@ async function fireWithZero(calc: Calculator, shot: Shot, zeroAngle: Angular, di
         }
     );
 
-    test.each(grid([0.1, 0.5], [0.2, 0.9]) as [number, number][])(
+    const sightDistanceGrid = grid([0.1, 0.5], [0.2, 0.9]) as [number, number][];
+    const hasNoPoint = (sight: number, distance: number) => NO_POINT_CASES.has(`${name}|${sight}|${distance}`);
+
+    test.each(sightDistanceGrid.filter(([sight, distance]) => !hasNoPoint(sight, distance)))(
         "find_zero_point agrees in sign and magnitude with find_zero_angle (sight %f m, distance %f m)",
         async (sightHeight, distance) => {
             const shot = makeShot(sightHeight, 800.0);
             const c = calc();
             const angle = await c.findZeroAngle(shot, UNew.Meter(distance));
-            let result: [Angular, { slantHeight: { In(u: number): number } }];
-            try {
-                result = await c.findZeroPoint(shot, UNew.Meter(distance));
-            } catch (error) {
-                // fast-path zeros integrate nothing, so there is no point to return
-                if (!(error instanceof SolverRuntimeError) || error.constructor !== SolverRuntimeError) throw error;
-                return; // Python: pytest.skip("zero fast path has no trajectory point")
-            }
-            const [pointAngle, point] = result;
+            const [pointAngle, point]: [Angular, { slantHeight: { In(u: number): number } }] = await c.findZeroPoint(shot, UNew.Meter(distance));
             expect(deg(pointAngle)).toBeGreaterThan(0);
             expectApprox(deg(pointAngle), deg(angle), { abs: 1e-3 });
             expectApprox(point.slantHeight.In(Unit.Meter), 0.0, { abs: HEIGHT_TOLERANCE_M });
+        }
+    );
+
+    // Python: pytest.skip("zero fast path has no trajectory point"). Here the outcome is pinned: exactly this error, no other.
+    test.each(sightDistanceGrid.filter(([sight, distance]) => hasNoPoint(sight, distance)))(
+        "find_zero_point of a fast-path zero has no trajectory point (sight %f m, distance %f m)",
+        async (sightHeight, distance) => {
+            const error = await calc()
+                .findZeroPoint(makeShot(sightHeight, 800.0), UNew.Meter(distance))
+                .then(
+                    () => undefined,
+                    (e: unknown) => e
+                );
+            expect(error).toBeInstanceOf(SolverRuntimeError);
+            expect((error as Error).constructor).toBe(SolverRuntimeError);
+            expect((error as Error).message).toMatch(/fast path did not evaluate a trajectory point/);
         }
     );
 
