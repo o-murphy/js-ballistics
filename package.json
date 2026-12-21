@@ -25,6 +25,9 @@
         "prepublishOnly": "npm run build",
         "deploy": "touch dist/.nojekyll && gh-pages -d dist"
     },
+    "engines": {
+        "node": ">=20.11"
+    },
     "files": [
         "dist"
     ],
