@@ -88,7 +88,10 @@ The authority for the behaviour is py_ballisticcalc master, then bclibc, then th
   in Newton or in/100yd / cm/100m changes by the figures above. All 4.7k tests of the previous release pass unchanged: none encoded an old constant.
 - **`Angular` is normalised to (-pi, pi]** as in Python (`540 deg` is `180 deg`, `-270 deg` is `90 deg`, `-180 deg` is `180 deg`, `270 deg` is
   `-90 deg`). It reduced only a value above 2 pi (to [0, 2 pi)): a negative angle was kept, and `270 deg` stayed `270 deg`. An angle already
-  in range is stored as computed (no `(x + pi) % 2pi - pi` round trip, which would cost 1e-16 absolute).
+  in range is stored as computed (no `(x + pi) % 2pi - pi` round trip, which would cost 1e-16 absolute), so tiny angles are **not bit-identical
+  to Python**: 1 degree differs at the 1e-16 level and `1e-300` rad stays `1e-300` (Python gives `0.0`); `-0` is mapped to `0` as in Python.
+  **`NaN` and `±Infinity` become `pi`, silently, as in Python** (`(NaN + pi) % 2pi - pi` is `NaN`, which is not `> -pi`, so the result is `pi`).
+  Unit tests pin pi, -pi, 2pi, 3pi, 0, -0, ±1e20, NaN and ±Infinity to the values of py master.
 - `trajFlagName` joins the names in **bit order** like `TrajFlag.name` of Python (`"ZERO|MACH|APEX"`; it was alphabetical, `"APEX|MACH|ZERO"`);
   it no longer adds a `ZERO` the value does not hold.
 - A one-point drag table (`DragModel`) is extended by a second point at `Mach + 0.1` with the same CD (Python's behaviour); `linearInterpolation`
@@ -113,10 +116,13 @@ The authority for the behaviour is py_ballisticcalc master, then bclibc, then th
   global table itself, so a multi-BC model scaled `DragTables.G7` in place and every later G7 model was wrong; it is a copy now.
 - `Weight.Newton` (96 times too big) and the other unit constants of the table above.
 - The `mbc` tests compared with `toBeCloseTo(x, 1e-8)`, which is a precision of 0 digits; they use the 1e-8 / 1e-3 tolerances of Python now.
+- `Calculator.fire` always resets the step statistics before it integrates and sets them from the result: a call that fails before integrating
+  reports `[0, 0]` (it could keep the numbers of the previous `fire`), a fixed-step method reports `[steps, 0]`.
 - `Atmo.calculateAirDensity` with a pressure of 0 (a vacuum) was NaN (it divided by the pressure): it is 0, so `new Atmo({ pressure: 0 })`
-  and `UNew.hPa(0)` are the same vacuum as `Vacuum`.
+  and `UNew.hPa(0)` are the same vacuum as `Vacuum`. It returns 0 for **any** pressure `<= 0` (a negative pressure too), not only 0.
 - `new Wind({ maxDistanceFeet })` changed the default `untilDistance` of every wind made after it (it assigned the static
   `Wind.MAX_DISTANCE_FEET`); the maximum is now the wind's own (`wind.MAX_DISTANCE_FEET`), the static is the unchanged default.
+  **Breaking for TypeScript:** the static `Wind.MAX_DISTANCE_FEET` is now `readonly`; code that assigned it no longer compiles.
 
 ### Removed
 - **Support for bclibc C ABI v2 modules.** The wrapper loads a module of C ABI 3 only (the stateless `BCLIBCFFI_*_shot` calls of v2 and
