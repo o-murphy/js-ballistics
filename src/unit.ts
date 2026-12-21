@@ -150,7 +150,9 @@ const ENERGY_FACTORS: Partial<Record<Unit, number>> = {
 /** Normalise an angle in radians to the half-open interval (-pi, pi] (as py_ballisticcalc). */
 function normalizeAngle(radians: number): number {
     if (radians > -Math.PI && radians <= Math.PI) {
-        return radians; // already in range: skip the (x + pi) % 2pi - pi round trip, which costs ~1e-16 absolute
+        // already in range: skip the (x + pi) % 2pi - pi round trip, which costs ~1e-16 absolute (so tiny angles are not bit-identical to
+        // py: 1e-300 stays 1e-300, py gives 0.0). -0 is mapped to 0 as py does.
+        return radians === 0 ? 0 : radians;
     }
     const twoPi = 2.0 * Math.PI;
     let m = (radians + Math.PI) % twoPi;
