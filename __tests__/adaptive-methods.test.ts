@@ -72,6 +72,15 @@ function expectEventsClose(actual: HitResult, ref: HitResult, bound: number) {
         expectEventsClose(result, ref, 2.5);
     });
 
+    test("the tolerances reach the engine: a tighter one takes more accepted steps than the default (would fail if they were dropped)", async () => {
+        const shot = makeShot();
+        const byDefault = new Calculator({ method: IntegrationMethod.CASH_KARP });
+        const tight = new Calculator({ method: IntegrationMethod.CASH_KARP, config: { relativeTolerance: 1e-9, absoluteTolerance: 1e-9 } });
+        await integrate(byDefault, shot);
+        await integrate(tight, shot);
+        expect(tight.getStepStats()[0]).toBeGreaterThan(byDefault.getStepStats()[0]);
+    });
+
     describe.each([
         ["Dormand-Prince", IntegrationMethod.DOPRI],
         ["Tsitouras", IntegrationMethod.TSITOURAS],

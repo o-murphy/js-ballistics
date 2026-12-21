@@ -45,7 +45,7 @@ export default [
             ...pluginJest.configs.recommended.rules,
             "jest/no-standalone-expect": [
                 "warn",
-                { additionalTestBlockFunctions: ["testWasm", "testWasm.each"] },
+                { additionalTestBlockFunctions: ["testWasm", "testWasm.each", "testIfBuilt", "testIfWasmRequired"] },
             ],
             "jest/no-conditional-expect": "warn",
             "jest/no-jasmine-globals": "warn",
