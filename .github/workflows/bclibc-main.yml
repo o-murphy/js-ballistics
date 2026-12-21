@@ -2,7 +2,9 @@ name: bclibc main (ABI drift)
 
 # Builds and tests the wrapper against the head of bclibc `main` instead of the commit the submodule pins, so that a
 # change of bclibc's C ABI (or of its behaviour) shows early. It commits nothing and does not move the pin.
-# Not a required check (continue-on-error): a red run means "look at bclibc main", not "this branch is broken".
+# Not a required check (do not add it to the branch protection): a red run means "look at bclibc main", not "this branch is broken".
+# The job itself fails on drift (no job-level continue-on-error: that would report the job green, so the check could never be seen
+# or notified). Scheduled runs fire only from the default branch; the failure notification goes to whoever last edited the schedule.
 
 on:
   schedule:
@@ -23,7 +25,7 @@ concurrency:
 jobs:
   bclibc-main:
     runs-on: ubuntu-latest
-    continue-on-error: true
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
 

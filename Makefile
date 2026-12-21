@@ -6,7 +6,7 @@ DIST_DIR = ./dist
 
 # bclibc's bare WebAssembly module (imports nothing; the core never throws, so it is built without C++ exceptions and
 # runs on any WebAssembly host). Two toolchains build it:
-#   zig (default, ~84 KB):  `uv run --with ziglang make build` (the ziglang package), or zig on PATH / ZIG=/path/to/zig
+#   zig (default, ~120 KB):  `uv run --with ziglang make build` (the ziglang package), or zig on PATH / ZIG=/path/to/zig
 #   wasi-sdk (~1 MB):       `make build WASM_TOOLCHAIN=wasi-sdk WASI_SDK_PATH=/opt/wasi-sdk-34.0` (34 tested)
 WASM_TOOLCHAIN ?= zig
 ZIG ?=
