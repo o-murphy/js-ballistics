@@ -11,11 +11,17 @@ and this project adheres to
 ## [4.0.0] - 2026-12-20
 
 Built against bclibc's **C ABI v3** (the engine / dense-trajectory handle API of the `main` branch; the pinned submodule commit is
-`1795b50`). The module version check accepts pre-tag bclibc builds (`2.2.1-<n>-g<hash>`, `0.1.0-git-<hash>`) until bclibc tags `v3.0.0`;
+`ab68dd7`, which includes the core fixes of the shared convergence fixture: the `density_ratio` of a row at a non-zero altitude, Cash-Karp
+stepping across wind boundaries and Cash-Karp time rows ending at the range limit). The module version check accepts pre-tag bclibc builds (`2.2.1-<n>-g<hash>`, `0.1.0-git-<hash>`) until bclibc tags `v3.0.0`;
 after that only a library of major 3 (any minor from the wrapper's) loads, and a tagged 2.x is refused (`AbiMismatchError`).
 The authority for the behaviour is py_ballisticcalc master, then bclibc, then this library.
 
 ### Added
+- **`__tests__/convergence.test.ts`**: the js consumer of bclibc's shared convergence fixture (`lib/bclibc/tests/convergence/convergence.json`, 24 shots,
+  1278 cases = 6 methods x 8 operations, numbers of the Python spec). Every case runs through the public `Calculator` API with the shot built from the
+  fixture's raw units; nothing is skipped. The one known core disagreement (`adaptive-stop-overshoot`: rkck / dopri / tsitouras overshoot a
+  `cMinimumAltitude` / `cMinimumVelocity` stop; 6 cases) is a strict expected failure. A missing fixture skips locally and fails with `CI` set
+  (`BCLIBC_CONVERGENCE_DIR` overrides the location).
 - **The C ABI v3 layer** (`src/wasm/abi.ts`, `engine.ts`, `runtime.ts`): the load-time checks (`BCLIBCFFI_get_version`, the 97-value layout
   table `BCLIBCFFI_get_layout`: every size and offset of the wasm32 structs), the status table (`errorFromStatus`: solver errors rebuilt as
   the Python ones, `InterceptionError.lastData`, the core's kind prefix stripped only for `engine_*` operations), int32 index clamping, an
@@ -127,7 +133,7 @@ The authority for the behaviour is py_ballisticcalc master, then bclibc, then th
 ### Removed
 - **Support for bclibc C ABI v2 modules.** The wrapper loads a module of C ABI 3 only (the stateless `BCLIBCFFI_*_shot` calls of v2 and
   the 100-value layout table are gone from bclibc); a tagged 2.x library is refused with `AbiMismatchError`. Rebuild the module with
-  `make build-wasm` (`lib/bclibc` at `1795b50` or later). No public name of the library was removed.
+  `make build-wasm` (`lib/bclibc` at `ab68dd7` or later; `1795b50` also speaks C ABI 3 but lacks the convergence fixes). No public name of the library was removed.
 - The library's own error text for tolerances ("Dormand-Prince relative tolerance must be ...") and the approximate constants listed above.
 
 ## [3.2.1] - 2026-11-21
