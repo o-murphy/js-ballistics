@@ -25,6 +25,7 @@ import {
     WasmManager,
 } from "./_wasm";
 import { RangeError } from "./exceptions";
+import { registerTrajectoryDataFactory } from "./wasm/abi";
 
 // "Same instant" tolerance for HitResult.samples' event-to-sample annotation.
 // Mirrors Python's _SAME_INSTANT_REL_TOL / _SAME_INSTANT_ABS_TOL.
@@ -67,6 +68,7 @@ const trajFlagName = (value: TrajFlag): string => {
         return trajFlagNames[value];
     }
 
+    // Bit order (the integer keys iterate ascending), as Python's TrajFlag.name
     let parts: string[] = [];
     for (const [bitStr, name] of Object.entries(trajFlagNames)) {
         const bit = Number(bitStr);
@@ -76,19 +78,9 @@ const trajFlagName = (value: TrajFlag): string => {
         }
     }
 
-    if (
-        (value & TrajFlag.ZERO_UP) === TrajFlag.ZERO_UP &&
-        (value & TrajFlag.ZERO_DOWN) === TrajFlag.ZERO_DOWN
-    ) {
-        parts = parts.filter(
-            (part) => part !== "ZERO_UP" && part !== "ZERO_DOWN"
-        );
-        if (!parts.includes("ZERO")) {
-            parts.push("ZERO");
-        }
+    if (parts.includes("ZERO_UP") && parts.includes("ZERO_DOWN")) {
+        parts = parts.filter((part) => part !== "ZERO_UP" && part !== "ZERO_DOWN");
     }
-
-    parts.sort();
 
     return parts.length > 0 ? parts.join("|") : "UNKNOWN";
 };
@@ -848,6 +840,9 @@ class HitResult {
         return new HitResult(shot, trajectory, filterFlags, error, dense, wasmShot);
     }
 }
+
+// An InterceptionError of the module carries the last valid point as a TrajectoryData: made here (abi.ts cannot import this file).
+registerTrajectoryDataFactory((raw) => TrajectoryData.fromWasmTrajectoryData(raw as unknown as _TrajectoryData));
 
 /**
  * Result of a danger space calculation.

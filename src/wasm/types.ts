@@ -20,7 +20,14 @@ export type _Config = {
   maximumDrop: number,
   maxIterations: number,
   gravityConstant: number,
-  minimumAltitude: number
+  minimumAltitude: number,
+  /**
+   * Tolerances of the adaptive methods (CASH_KARP, DOPRI, TSITOURAS), applied to every operation of the engine (as the config
+   * of the Python adaptive engines does): finite and positive. Default 1e-6. Not used by the fixed-step methods.
+   */
+  relativeTolerance?: number,
+  /** Finite and non-negative. Default 1e-6. */
+  absoluteTolerance?: number
 };
 
 export type _Wind = {
@@ -42,7 +49,7 @@ export type _TrajectoryRequest = {
   /** Also return the accepted steps of the integrator (`_HitOutput.dense_trajectory`). */
   dense_output: boolean,
   filter_flags: _TrajFlag,
-  /** Tolerances of the adaptive methods (CASH_KARP, DOPRI, TSITOURAS) when `dense_output` is on: finite and positive. Default 1e-6. */
+  /** Tolerance of an adaptive method (CASH_KARP, DOPRI, TSITOURAS) for this integration, over the config's: finite and positive. Default 1e-6. */
   relative_tolerance?: number,
   /** Finite and non-negative. Default 1e-6. */
   absolute_tolerance?: number
@@ -126,7 +133,9 @@ export type _HitOutput = {
   dense_trajectory: _BaseTrajData[],
   reason: _TerminationReason,
   /** Accepted and rejected steps of an adaptive method (a request with `dense_output`); else absent. */
-  step_stats?: { accepted: number, rejected: number }
+  step_stats?: { accepted: number, rejected: number },
+  /** The steps of the integration (any method): the accepted steps of an adaptive one, the steps taken by a fixed-step one. */
+  integration_step_count?: number
 };
 
 /** What `WasmManager.get()` gives: the functions of the flat C ABI of bclibc (bclibc_ffi.h), in JavaScript terms. */
@@ -182,6 +191,10 @@ export interface MainModule {
   findMaxRange(shot: _ShotPropsInput, lowAngleDeg: number, highAngleDeg: number): _MaxRangeResult;
   findZeroAngle(shot: _ShotPropsInput, distanceFt: number): number;
   findZeroPoint(shot: _ShotPropsInput, distanceFt: number): _ZeroPointResult;
+  /** Ridder's method only (no Newton): `find_zero_angle` of the Python engines; `lofted` picks the higher arc. */
+  findZeroAngleRidder(shot: _ShotPropsInput, distanceFt: number, lofted: boolean): number;
+  /** Ridder's method only, with the terminal point: `find_zero_point` of the Python engines. */
+  findZeroPointRidder(shot: _ShotPropsInput, distanceFt: number, lofted: boolean): _ZeroPointResult;
   integrateRawAt(shot: _ShotPropsInput, key: _BaseTrajDataInterpKey, targetValue: number): _Interception;
   integrate(shot: _ShotPropsInput, request: _TrajectoryRequest): _HitOutput;
   /**

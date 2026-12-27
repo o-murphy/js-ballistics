@@ -3,6 +3,7 @@ import { WASM_AVAILABLE } from "./wasmAvailable";
 import { methods } from "./integrationMethods";
 import {
     Ammo,
+    Atmo,
     DragModel,
     DragTables,
     Distance,
@@ -205,5 +206,22 @@ const makeShotAndCalc = (method: typeof IntegrationMethod.RK4) => {
         expect(coarse.flag(TrajFlag.APEX)).not.toBeUndefined();
         expect(coarse.flag(TrajFlag.ZERO_DOWN)).not.toBeUndefined();
         expect(coarse.flag(TrajFlag.MACH)).not.toBeUndefined();
+    });
+});
+
+(WASM_AVAILABLE ? describe : describe.skip).each(methods)("TestHitResult tiny step $name", (obj) => {
+    test("tiny range-steps are backfilled correctly (py test_tiny_step)", async () => {
+        const dm = new DragModel({ bc: 0.2, dragTable: DragTables.G7 });
+        const atmo = Atmo.icao();
+        const [, mach] = atmo.getDensityAndMachForAltitude(0);
+        const shot = new Shot({ ammo: new Ammo({ dm, mv: UNew.FPS(mach) }) });
+        const result = await new Calculator({ method: obj.method }).fire({
+            shot,
+            trajectoryRange: UNew.Meter(1),
+            trajectoryStep: UNew.Meter(0.2),
+            filterFlags: TrajFlag.ALL,
+        });
+        expect(result.samples).toHaveLength(6);
+        expect(result.samples[0].flag).toBe(TrajFlag.RANGE);
     });
 });

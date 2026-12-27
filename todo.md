@@ -2,8 +2,9 @@
 
 #### Core
 
-- [x] WASM engine (bclibc submodule, RK4 + Euler)
-- [x] All bindings aligned with bclibc v1.1.2
+- [x] WASM engine (bclibc submodule, six integration methods)
+- [x] All bindings aligned with bclibc C ABI v3 (engine / TrajSeq handles, 97-value layout table, 45 exports)
+- [x] Unit constants, atmosphere and drag-model behaviour aligned with py_ballisticcalc master
 - [x] Fix DragModel weight/diameter zero-check (FIXME removed)
 - [x] DangerSpace / HitResult.dangerSpace()
 
@@ -25,6 +26,9 @@
 #### CI
 
 - [x] Build WASM before tests
+- [x] CI fails (not skips) when build/bclibc.js is missing (CI=true)
+- [x] WASM module check in CI: 45 BCLIBCFFI_* exports, no imports (scripts/check-wasm.mjs)
+- [x] bclibc main drift workflow (non-required)
 - [x] wasi-sdk available to build the bare module
 - [x] TypeScript type check (tsc --noEmit)
 - [x] Bundle verification (WASM inlined, no unresolved @wasm)
@@ -43,6 +47,6 @@
 
 #### Pending
 
-- [ ] Version bump to stable (3.0.0 or 2.3.0 — decide)
-- [ ] CHANGELOG [Unreleased] → release section
-- [ ] sight ? (optional, low priority)
+- [x] Version bump to 4.0.0, CHANGELOG [Unreleased] → [4.0.0] (not tagged, not published)
+- [ ] Tag bclibc v3.0.0, bump lib/bclibc to it (the module version check accepts pre-tag builds until then), then tag v4.0.0
+- [ ] `Sight` / `Weapon.sight` (py_ballisticcalc has them; js does not — optional, low priority)

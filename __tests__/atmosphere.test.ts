@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from "@jest/globals";
+import { beforeEach, describe, expect, jest, test } from "@jest/globals";
 import {
     Atmo,
     Vacuum,
@@ -40,7 +40,7 @@ describe("Atmo Class Tests", () => {
         expect(highICAO.densityRatio).toBeCloseTo(0.7387, 3);
         // Ref https://www.engineeringtoolbox.com/international-standard-atmosphere-d_985.html
         expect(highISA.pressure.In(Pressure.hPa)).toBeCloseTo(899, 0);
-        expect(highISA.densityRatio).toBeCloseTo(0.9075, 3);
+        expect(Math.abs(highISA.densityRatio - 0.9078658)).toBeLessThan(1e-4);
     });
 
     test("Mach calculations", () => {
@@ -49,11 +49,74 @@ describe("Atmo Class Tests", () => {
         expect(Atmo.machF(10)).toBeCloseTo(1062.11, 0);
         expect(Atmo.machF(99)).toBeCloseTo(1158.39, 0);
         expect(highISA.mach.In(Velocity.MPS)).toBeCloseTo(336.4, 1);
+        expect(Math.abs(Atmo.machC(-20) - 318.94)).toBeLessThan(0.1);
+        expect(Atmo.machK(253.15)).toBeCloseTo(Atmo.machC(-20), 9);
+    });
+
+    test("mach below absolute zero warns and clamps", () => {
+        const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            expect(Atmo.machF(-1000.0)).toBeCloseTo(Atmo.machF(-130), 9);
+            expect(Atmo.machC(-1000.0)).toBeGreaterThan(0);
+            expect(warn).toHaveBeenCalledTimes(2);
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    test("altitude limit warns above the troposphere", () => {
+        const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            const [d, m] = new Atmo().getDensityAndMachForAltitude(100_000);
+            expect(d).toBeGreaterThan(0);
+            expect(m).toBeGreaterThan(0);
+            expect(warn).toHaveBeenCalled();
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    test("temperature limit via extreme altitude is bounded", () => {
+        const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            const t = Atmo.icao().temperatureAtAltitude(1e9);
+            expect(t).toBeGreaterThan(-273.15);
+            expect(t).toBeCloseTo(Atmo.cLowestTempC, 9);
+            expect(warn).toHaveBeenCalled();
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    test("changes with altitude (interpolated accessors)", () => {
+        expect(standard.temperatureAtAltitude(5000)).toBeLessThan(standard.temperature.In(Temperature.Celsius));
+        expect(standard.pressureAtAltitude(5000)).toBeLessThan(standard.pressure.In(Pressure.hPa));
+        const [densityRatio, mach] = standard.getDensityAndMachForAltitude(5000);
+        expect(densityRatio).toBeLessThan(standard.densityRatio);
+        expect(mach).toBeLessThan(standard.mach.In(Velocity.FPS));
+    });
+
+    test("density/mach accessors: fast path near the base altitude and humidity update", () => {
+        const atmo = Atmo.icao({ altitude: UNew.Foot(1000) });
+        const [dr, m] = atmo.getDensityAndMachForAltitude(1500.0);
+        expect(dr).toBeGreaterThan(0);
+        expect(dr).toBeLessThanOrEqual(2);
+        expect(m).toBeGreaterThan(0);
+        expect(atmo.getDensityAndMachForAltitude(1010)).toEqual([atmo.densityRatio, atmo.mach.fps]);
+        atmo.humidity = 50;
+        expect(atmo.humidity).toBeCloseTo(0.5, 9);
+    });
+
+    test("vacuum has no air at any altitude", () => {
+        const vac = new Vacuum({ altitude: UNew.Foot(0) });
+        const [d, m] = vac.getDensityAndMachForAltitude(5000);
+        expect(d).toBe(0);
+        expect(m).toBeGreaterThan(0);
     });
 
     test("density", () => {
-        expect(Atmo.calculateAirDensity(20, 1013, 0)).toBeCloseTo(1.20383, 3);
-        expect(Atmo.calculateAirDensity(20, 1013, 1)).toBeCloseTo(1.19332, 3);
+        expect(Math.abs(Atmo.calculateAirDensity(20, 1013, 0) - 1.20426)).toBeLessThan(1e-4);
+        expect(Math.abs(Atmo.calculateAirDensity(20, 1013, 1) - 1.1937899)).toBeLessThan(1e-4);
     });
 
     test("altitude_changes", () => {

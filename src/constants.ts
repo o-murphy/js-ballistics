@@ -19,7 +19,7 @@
  */
 
 /** Standard gravity (g) in ft/s² */
-export const cGravityImperial = 32.17405 as const;
+export const cGravityImperial = 9.80665 / 0.3048; // 32.17404855643044, exact (g0 / ft)
 
 /** Earth's rotational speed (Ω) in radians per second (rad/s) */
 export const cEarthAngularVelocityRadS = 7.2921159e-5 as const;
@@ -94,7 +94,7 @@ export const cDegreesCtoK = 273.15 as const; // K = °C + 273.15
 export const cDegreesFtoR = 459.67 as const; // °R = °F + 459.67
 
 /** Density conversion factor from imperial to metric units (kg/m³ per lb/ft³) */
-export const cDensityImperialToMetric = 16.0185 as const;
+export const cDensityImperialToMetric = 0.45359237 / 0.3048 ** 3; // 16.018463373960138, exact (lb / ft^3)
 
 // =============================================================================
 // Runtime Limits and Validation Constants
