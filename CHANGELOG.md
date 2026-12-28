@@ -9,10 +9,14 @@ and this project adheres to
 ## [Unreleased]
 
 ### Changed
-- Repinned the `lib/bclibc` submodule from `ab68dd7` to `637e0f3` (bclibc `main`). It includes bclibc #64: the adaptive engines (rkck / dopri /
-  tsitouras) end a flight at the `cMinimumVelocity` / `cMinimumAltitude` / maximum-drop event instead of at the end of the last accepted wide
-  step, so the last row of such a flight (and tsitouras' extra row past the speed limit) now matches the spec. The `adaptive-stop-overshoot`
-  known disagreement of the convergence test is removed: all 1278 convergence cases pass as normal cases.
+- Repinned the `lib/bclibc` submodule from `ab68dd7` to `8b49e3f` (bclibc `main`). It includes:
+  - bclibc #64: the adaptive engines (rkck / dopri / tsitouras) end a flight at the `cMinimumVelocity` / `cMinimumAltitude` / maximum-drop event
+    instead of at the end of the last accepted wide step, so the last row of such a flight (and tsitouras' extra row past the speed limit) now
+    matches the spec. The `adaptive-stop-overshoot` known disagreement of the convergence test is removed: all 1278 convergence cases pass as
+    normal cases.
+  - bclibc #67: the ZERO_DOWN root is found at the end of a truncated step.
+  - bclibc #68: the terminal row of a flight stopped on a limit survives an event row (e.g. ZERO_DOWN) on the same last instant, so
+    `end_points_are_included` holds for the adaptive engines; `tiny_bclibc` now produces the terminal row natively.
 
 ## [4.0.0] - 2026-12-20
 
