@@ -17,8 +17,8 @@
  * (winds with `until`, look angle, hold, cant, powder sensitivity, custom drag table, vacuum, engine `config`) goes through the
  * public API. An unknown op or config name throws (it is never skipped silently): see `SKIPPED` (kept empty on purpose).
  *
- * Known disagreements (`FINDINGS`) are strict expected failures: while the core still disagrees they pass as "known disagreement";
- * as soon as the core agrees with the spec they FAIL, so that the entry is removed. To see them as plain failures, empty FINDINGS.
+ * Known disagreements (`FINDINGS`, empty now: every case passes as a normal case) are strict expected failures: while the core still
+ * disagrees they pass as "known disagreement"; as soon as the core agrees with the spec they FAIL, so that the entry is removed.
  */
 import { describe, expect, test } from "@jest/globals";
 import { existsSync, readFileSync } from "fs";
@@ -346,17 +346,8 @@ interface Finding {
     covers: (path: string, c: Case) => boolean;
 }
 
-const FINDINGS: Finding[] = [
-    {
-        id: "adaptive-stop-overshoot",
-        reason:
-            "a flight that ends on cMinimumAltitude or cMinimumVelocity is carried by the adaptive engines to the end of the last accepted " +
-            "(large) step, where the spec stops within one small step of the limit: the last row is off by up to ~10 % in a steep downhill " +
-            "shot, and tsitouras emits one more range row past the speed limit",
-        applies: (c) => c.op === "integrate" && ["steep_down_45", "min_velocity_stop"].includes(c.shot) && c.tolerance === "adaptive",
-        covers: (path) => path.startsWith(".rows"),
-    },
-];
+// None at present: the core agrees with the spec on every case (the adaptive-stop-overshoot finding was fixed in bclibc #64).
+const FINDINGS: Finding[] = [];
 
 function splitMismatches(c: Case, bad: Mismatch[]): Mismatch[] {
     return bad.filter((m) => !FINDINGS.some((f) => f.applies(c) && f.covers(m[0], c)));
